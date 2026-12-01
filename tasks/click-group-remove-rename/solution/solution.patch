@@ -1,0 +1,56 @@
+diff --git a/src/click/core.py b/src/click/core.py
+index e4b6b57..aa84a45 100644
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -1810,6 +1810,51 @@ class Group(Command):
+         _check_nested_chain(self, name, cmd, register=True)
+         self.commands[name] = cmd
+ 
++    def remove_command(self, name: str) -> None:
++        """Removes a :class:`Command` from this group.
++
++        .. versionadded:: 8.6
++        """
++        del self.commands[name]
++
++    def rename_command(self, old: str, new: str) -> None:
++        """Renames a registered command from ``old`` to ``new``.
++
++        The renamed command keeps the position ``old`` had in the
++        ``commands`` dict, so dict iteration order does not change
++        (``list_commands()`` sorts its output, so it is unaffected
++        either way). If the command object's own
++        :attr:`~Command.name` equals ``old``, it is updated to ``new``
++        so help and usage output stay consistent. ``new`` must be a
++        non-empty single token: an empty name or one containing
++        whitespace raises :exc:`ValueError`.
++
++        .. versionadded:: 8.6
++        """
++        if old not in self.commands:
++            raise KeyError(old)
++
++        if new in self.commands:
++            raise ValueError(f"Command {new!r} already exists.")
++
++        if not new or any(ch.isspace() for ch in new):
++            raise ValueError(f"Command name {new!r} is not valid.")
++
++        index = list(self.commands).index(old)
++        cmd = self.commands.pop(old)
++
++        if cmd.name == old:
++            cmd.name = new
++
++        # Re-insert at old's position instead of appending, so the
++        # command order in list_commands() and --help is preserved.
++        # Rebuild in place (clear + update) so any other holder of the
++        # commands dict sees the same object.
++        items = list(self.commands.items())
++        items.insert(index, (new, cmd))
++        self.commands.clear()
++        self.commands.update(items)
++
+     @t.overload
+     def command(self, __func: t.Callable[..., t.Any]) -> Command: ...
+ 
