@@ -1,0 +1,126 @@
+diff --git a/src/click/__init__.py b/src/click/__init__.py
+index a34ab02..2baee34 100644
+--- a/src/click/__init__.py
++++ b/src/click/__init__.py
+@@ -61,6 +61,7 @@ from .types import FLOAT as FLOAT
+ from .types import FloatRange as FloatRange
+ from .types import INT as INT
+ from .types import IntRange as IntRange
++from .types import JSON as JSON
+ from .types import ParamType as ParamType
+ from .types import Path as Path
+ from .types import STRING as STRING
+diff --git a/src/click/types.py b/src/click/types.py
+index b6e98a9..6a8d810 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -3,6 +3,7 @@ from __future__ import annotations
+ import abc
+ import collections.abc as cabc
+ import enum
++import json
+ import os
+ import stat
+ import sys
+@@ -907,6 +908,91 @@ class UUIDParameterType(ParamType[uuid.UUID]):
+         return "UUID"
+ 
+ 
++class JSONParamType(ParamType[t.Any]):
++    """The JSON type parses a value with :func:`json.loads` and returns
++    the resulting Python object (dict, list, or top-level scalar).
++
++    A value starting with ``@`` is read as a file path and the file's
++    contents are parsed instead. Duplicate object keys are rejected, and
++    the non-standard constants ``NaN``, ``Infinity`` and ``-Infinity``
++    are rejected, so only strict JSON is accepted.
++
++    Invalid JSON fails with a :class:`~click.exceptions.BadParameter`
++    whose message includes the value and the ``json.JSONDecodeError``
++    position (line and column), so the user sees where the JSON broke.
++
++    .. versionadded:: 8.6
++    """
++
++    name = "json"
++
++    def convert(
++        self, value: t.Any, param: Parameter | None, ctx: Context | None
++    ) -> t.Any:
++        if not isinstance(value, str):
++            return value
++
++        if value.startswith("@"):
++            value = self._read_file(value[1:], param, ctx)
++
++        try:
++            return json.loads(
++                value,
++                parse_constant=self._reject_constant,
++                object_pairs_hook=self._no_duplicate_keys,
++            )
++        except json.JSONDecodeError as e:
++            self.fail(
++                _(
++                    "{value!r} is not valid JSON (line {line}, column"
++                    " {column}): {error}"
++                ).format(value=value, line=e.lineno, column=e.colno, error=e.msg),
++                param,
++                ctx,
++            )
++        except ValueError as e:
++            self.fail(
++                _("{value!r} is not valid JSON: {error}").format(
++                    value=value, error=e
++                ),
++                param,
++                ctx,
++            )
++
++    def _read_file(
++        self, path: str, param: Parameter | None, ctx: Context | None
++    ) -> str:
++        try:
++            with open(path, encoding="utf-8") as f:
++                return f.read()
++        except OSError as e:
++            self.fail(
++                _("@{path}: cannot read JSON file: {error}").format(
++                    path=path, error=e
++                ),
++                param,
++                ctx,
++            )
++
++    @staticmethod
++    def _reject_constant(name: str) -> t.Any:
++        raise ValueError(f"non-standard JSON constant {name!r} is not allowed")
++
++    @staticmethod
++    def _no_duplicate_keys(pairs: list[tuple[str, t.Any]]) -> dict[str, t.Any]:
++        obj: dict[str, t.Any] = {}
++
++        for key, val in pairs:
++            if key in obj:
++                raise ValueError(f"duplicate key {key!r}")
++            obj[key] = val
++
++        return obj
++
++    def __repr__(self) -> str:
++        return "JSON"
++
++
+ class FileInfoDict(ParamTypeInfoDict):
+     mode: str
+     encoding: str | None
+@@ -1429,6 +1515,9 @@ BOOL: t.Final[BoolParamType] = BoolParamType()
+ #: A UUID parameter.
+ UUID: t.Final[UUIDParameterType] = UUIDParameterType()
+ 
++#: A JSON parameter, parsed into a Python object with :func:`json.loads`.
++JSON: t.Final[JSONParamType] = JSONParamType()
++
+ 
+ class OptionHelpExtra(t.TypedDict, total=False):
+     envvars: tuple[str, ...]
