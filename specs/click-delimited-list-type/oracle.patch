@@ -1,0 +1,121 @@
+diff --git a/src/click/__init__.py b/src/click/__init__.py
+index a34ab02..bc3ec26 100644
+--- a/src/click/__init__.py
++++ b/src/click/__init__.py
+@@ -56,6 +56,7 @@ from .termui import unstyle as unstyle
+ from .types import BOOL as BOOL
+ from .types import Choice as Choice
+ from .types import DateTime as DateTime
++from .types import DelimitedList as DelimitedList
+ from .types import File as File
+ from .types import FLOAT as FLOAT
+ from .types import FloatRange as FloatRange
+diff --git a/src/click/types.py b/src/click/types.py
+index b6e98a9..57ed010 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -1308,6 +1308,104 @@ class Tuple(CompositeParamType[tuple[t.Any, ...]]):
+         )
+ 
+ 
++class DelimitedListInfoDict(ParamTypeInfoDict):
++    separator: str
++    type: ParamTypeInfoDict
++
++
++class DelimitedList(CompositeParamType[list[t.Any]]):
++    """Splits a single value on a delimiter and converts each item
++    with an inner type, returning a :class:`list`.
++
++    This differs from ``multiple=True``, which requires the option to
++    be repeated, and from env-var splitting, which only applies to
++    values from environment variables.
++
++    For example, ``--tag a,b,c`` gives ``["a", "b", "c"]``, and
++    ``DelimitedList(INT)`` turns ``--port 80,443`` into ``[80, 443]``.
++
++    With a custom separator, the value is split on that separator
++    only: ``DelimitedList(INT, separator=":")`` accepts ``80:443``,
++    while ``80,443`` is treated as a single item and fails conversion.
++
++    :param type: the type each item is converted with. Defaults to
++        :data:`STRING`.
++    :param separator: the delimiter to split on. Defaults to ``","``.
++
++    .. versionadded:: 8.6
++    """
++
++    def __init__(
++        self,
++        type: t.Any | None = None,
++        separator: str = ",",
++    ) -> None:
++        self.type: ParamType[t.Any] = convert_type(type)
++        self.separator = separator
++
++    def to_info_dict(self) -> DelimitedListInfoDict:
++        return {
++            "separator": self.separator,
++            "type": self.type.to_info_dict(),
++            **super().to_info_dict(),
++        }
++
++    @property
++    def name(self) -> str:  # type: ignore[override]
++        return self.type.name
++
++    @property
++    def arity(self) -> int:  # type: ignore[override]
++        return 1
++
++    def convert(
++        self, value: t.Any, param: Parameter | None, ctx: Context | None
++    ) -> list[t.Any]:
++        if isinstance(value, (list, tuple)):
++            return list(value)
++
++        if not isinstance(value, str):
++            self.fail(
++                _("{value!r} is not a valid delimited list.").format(value=value),
++                param=param,
++                ctx=ctx,
++            )
++
++        parts = value.split(self.separator)
++        out: list[t.Any] = []
++
++        for part in parts:
++            if not part.strip():
++                self.fail(
++                    _(
++                        "{value!r} is not a valid delimited list:"
++                        " empty items are not allowed."
++                    ).format(value=value),
++                    param=param,
++                    ctx=ctx,
++                )
++
++            try:
++                out.append(self.type(part, param, ctx))
++            except BadParameter as e:
++                self.fail(
++                    _(
++                        "{value!r} is not a valid delimited list:"
++                        " item {item!r} failed: {message}"
++                    ).format(value=value, item=part, message=e.message),
++                    param=param,
++                    ctx=ctx,
++                )
++
++        return out
++
++    def shell_complete(
++        self, ctx: Context, param: Parameter, incomplete: str
++    ) -> list[CompletionItem]:
++        """No completion for free-form delimited values."""
++        return []
++
++
+ def _guess_type(
+     ty: type[t.Any] | ParamType[t.Any] | None,
+     default: t.Any | None,
