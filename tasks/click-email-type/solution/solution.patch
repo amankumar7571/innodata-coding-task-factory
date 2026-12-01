@@ -1,0 +1,91 @@
+diff --git a/src/click/__init__.py b/src/click/__init__.py
+index a34ab02..4b78c9c 100644
+--- a/src/click/__init__.py
++++ b/src/click/__init__.py
+@@ -56,6 +56,8 @@ from .termui import unstyle as unstyle
+ from .types import BOOL as BOOL
+ from .types import Choice as Choice
+ from .types import DateTime as DateTime
++from .types import EMAIL as EMAIL
++from .types import Email as Email
+ from .types import File as File
+ from .types import FLOAT as FLOAT
+ from .types import FloatRange as FloatRange
+diff --git a/src/click/types.py b/src/click/types.py
+index b6e98a9..99576c1 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -4,6 +4,7 @@ import abc
+ import collections.abc as cabc
+ import enum
+ import os
++import re
+ import stat
+ import sys
+ import typing as t
+@@ -907,6 +908,55 @@ class UUIDParameterType(ParamType[uuid.UUID]):
+         return "UUID"
+ 
+ 
++class EmailParamType(ParamType[str]):
++    """The email type validates that a value is an email address.
++
++    Validation is a pragmatic regex plus structural rules (exactly one
++    ``@``, non-empty local and domain parts, a dot in the domain) --
++    deliberately not full RFC 5322. The returned value is lower-cased.
++
++    .. versionadded:: 8.6
++    """
++
++    name = "email"
++
++    def convert(
++        self, value: t.Any, param: Parameter | None, ctx: Context | None
++    ) -> str:
++        if not isinstance(value, str):
++            self.fail(
++                _("{value!r} is not a valid email address.").format(value=value),
++                param,
++                ctx,
++            )
++
++        value = value.strip()
++        local, sep, domain = value.partition("@")
++
++        if (
++            not sep
++            or not local
++            or not domain
++            or "@" in domain
++            or re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value) is None
++        ):
++            self.fail(
++                _("{value!r} is not a valid email address.").format(value=value),
++                param,
++                ctx,
++            )
++
++        return value.lower()
++
++    def __repr__(self) -> str:
++        return "EMAIL"
++
++
++#: An alias for :class:`EmailParamType`, so the type is available as
++#: ``click.types.Email``.
++Email = EmailParamType
++
++
+ class FileInfoDict(ParamTypeInfoDict):
+     mode: str
+     encoding: str | None
+@@ -1429,6 +1479,9 @@ BOOL: t.Final[BoolParamType] = BoolParamType()
+ #: A UUID parameter.
+ UUID: t.Final[UUIDParameterType] = UUIDParameterType()
+ 
++#: An email address parameter. The value is returned lower-cased.
++EMAIL: t.Final[EmailParamType] = EmailParamType()
++
+ 
+ class OptionHelpExtra(t.TypedDict, total=False):
+     envvars: tuple[str, ...]
