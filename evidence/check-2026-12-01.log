@@ -1,0 +1,29 @@
+loaded 12 specs: click-choice-suggestions, click-command-aliases, click-delimited-list-type, click-duration-type, click-email-type, click-group-remove-rename, click-json-type, click-nushell-completion, click-option-abbreviation, click-option-groups, click-option-relationships, click-regex-type
+[OK ] spec click-choice-suggestions: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-command-aliases: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-delimited-list-type: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-duration-type: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-email-type: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-group-remove-rename: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-json-type: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-nushell-completion: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-option-abbreviation: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-option-groups: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-option-relationships: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+[OK ] spec click-regex-type: pristine_fails=True oracle_passes=True regression_passes=True touches_declared_only=True
+shipped tasks/ are byte-identical to a fresh render
+harbor lint exit=0
+
+[OK ] rendered click-choice-suggestions: oracle_reward=1 nop_reward=0
+[OK ] rendered click-command-aliases: oracle_reward=1 nop_reward=0
+[OK ] rendered click-delimited-list-type: oracle_reward=1 nop_reward=0
+[OK ] rendered click-duration-type: oracle_reward=1 nop_reward=0
+[OK ] rendered click-email-type: oracle_reward=1 nop_reward=0
+[OK ] rendered click-group-remove-rename: oracle_reward=1 nop_reward=0
+[OK ] rendered click-json-type: oracle_reward=1 nop_reward=0
+[OK ] rendered click-nushell-completion: oracle_reward=1 nop_reward=0 nushell_gate=PASS(exit=0)
+[OK ] rendered click-option-abbreviation: oracle_reward=1 nop_reward=0
+[OK ] rendered click-option-groups: oracle_reward=1 nop_reward=0
+[OK ] rendered click-option-relationships: oracle_reward=1 nop_reward=0
+[OK ] rendered click-regex-type: oracle_reward=1 nop_reward=0
+ALL GREEN: specs verified, lint clean, oracle=1 nop=0 on every task
