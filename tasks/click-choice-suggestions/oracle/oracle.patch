@@ -1,0 +1,56 @@
+diff --git a/src/click/types.py b/src/click/types.py
+index b6e98a9..70dad15 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -2,6 +2,7 @@ from __future__ import annotations
+ 
+ import abc
+ import collections.abc as cabc
++import difflib
+ import enum
+ import os
+ import stat
+@@ -15,6 +16,7 @@ from gettext import ngettext
+ from ._compat import _get_argv_encoding
+ from ._compat import open_stream
+ from .exceptions import BadParameter
++from .exceptions import _format_possibilities
+ from .utils import _LazyFile
+ from .utils import _safecall
+ from .utils import format_filename
+@@ -482,13 +484,33 @@ class Choice(ParamType[_ValueT_co], t.Generic[_ValueT_co]):
+ 
+         .. versionadded:: 8.2
++
++        .. versionchanged:: 8.6
++            A close-match suggestion is appended when one exists.
+         """
+-        choices_str = ", ".join(map(repr, self._normalized_mapping(ctx=ctx).values()))
+-        return ngettext(
++        normalized_choices = list(self._normalized_mapping(ctx=ctx).values())
++        choices_str = ", ".join(map(repr, normalized_choices))
++        message = ngettext(
+             "{value!r} is not {choice}.",
+             "{value!r} is not one of {choices}.",
+             len(self.choices),
+         ).format(value=value, choice=choices_str, choices=choices_str)
+ 
++        # Suggest close matches, reusing the same wording the unknown
++        # option and command errors use. The comparison uses the
++        # normalized value and choices, so a case-insensitive choice
++        # still suggests when only the case differs.
++        possibilities = difflib.get_close_matches(
++            self.normalize_choice(choice=value, ctx=ctx),
++            normalized_choices,
++            n=3,
++            cutoff=0.6,
++        )
++
++        if possibilities:
++            message = f"{message} {_format_possibilities(possibilities)}"
++
++        return message
++
+     def __repr__(self) -> str:
+         return _("Choice({choices})").format(choices=list(self.choices))
+ 
