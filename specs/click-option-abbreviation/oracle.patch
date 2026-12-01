@@ -1,0 +1,103 @@
+diff --git a/src/click/core.py b/src/click/core.py
+index e4b6b57..d80ba00 100644
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -261,6 +261,10 @@ class Context:
+     :param allow_interspersed_args: if this is set to `False` then options
+                                     and arguments cannot be mixed.  The
+                                     default is to inherit from the command.
++    :param allow_abbrev: if this is set to `True` then long options may be
++                         abbreviated to a unique prefix (``--verb`` for
++                         ``--verbose``).  The default is to inherit from
++                         the command.
+     :param ignore_unknown_options: instructs click to ignore options it does
+                                    not know and keeps them for later
+                                    processing.
+@@ -300,6 +304,9 @@ class Context:
+         Added the ``color``, ``ignore_unknown_options``, and
+         ``max_content_width`` parameters.
+ 
++    .. versionchanged:: 8.6
++        Added the ``allow_abbrev`` parameter.
++
+     .. versionchanged:: 3.0
+         Added the ``allow_extra_args`` and ``allow_interspersed_args``
+         parameters.
+@@ -329,6 +336,7 @@ class Context:
+     max_content_width: int | None
+     allow_extra_args: bool
+     allow_interspersed_args: bool
++    allow_abbrev: bool
+     ignore_unknown_options: bool
+     help_option_names: list[str]
+     token_normalize_func: t.Callable[[str], str] | None
+@@ -355,6 +363,7 @@ class Context:
+         resilient_parsing: bool = False,
+         allow_extra_args: bool | None = None,
+         allow_interspersed_args: bool | None = None,
++        allow_abbrev: bool | None = None,
+         ignore_unknown_options: bool | None = None,
+         help_option_names: list[str] | None = None,
+         token_normalize_func: t.Callable[[str], str] | None = None,
+@@ -441,6 +450,15 @@ class Context:
+         #: .. versionadded:: 3.0
+         self.allow_interspersed_args = allow_interspersed_args
+ 
++        if allow_abbrev is None:
++            allow_abbrev = command.allow_abbrev
++
++        #: Indicates if long options may be abbreviated to a unique
++        #: prefix (``--verb`` for ``--verbose``).
++        #:
++        #: .. versionadded:: 8.6
++        self.allow_abbrev = allow_abbrev
++
+         if ignore_unknown_options is None:
+             ignore_unknown_options = command.ignore_unknown_options
+ 
+@@ -1016,6 +1034,9 @@ class Command:
+     #: the default for the :attr:`Context.allow_interspersed_args` flag.
+     allow_interspersed_args = True
+ 
++    #: the default for the :attr:`Context.allow_abbrev` flag.
++    allow_abbrev = False
++
+     #: the default for the :attr:`Context.ignore_unknown_options` flag.
+     ignore_unknown_options = False
+ 
+diff --git a/src/click/parser.py b/src/click/parser.py
+index 4fcbf7c..5da5811 100644
+--- a/src/click/parser.py
++++ b/src/click/parser.py
+@@ -253,9 +253,15 @@ class _OptionParser:
+         #: after shifting all the unknown options into the resulting args.
+         self.ignore_unknown_options: bool = False
+ 
++        #: Whether long options may be abbreviated to a unique prefix.
++        #: Disabled by default; opt in with
++        #: ``context_settings={"allow_abbrev": True}``.
++        self.allow_abbrev: bool = False
++
+         if ctx is not None:
+             self.allow_interspersed_args = ctx.allow_interspersed_args
+             self.ignore_unknown_options = ctx.ignore_unknown_options
++            self.allow_abbrev = ctx.allow_abbrev
+ 
+         self._short_opt: dict[str, _Option] = {}
+         self._long_opt: dict[str, _Option] = {}
+@@ -364,7 +370,14 @@ class _OptionParser:
+         self, opt: str, explicit_value: str | None, state: _ParsingState
+     ) -> None:
+         if opt not in self._long_opt:
+-            raise NoSuchOption(opt, possibilities=self._long_opt, ctx=self.ctx)
++            if self.allow_abbrev:
++                matches = [o for o in self._long_opt if o.startswith(opt)]
++
++                if len(matches) == 1:
++                    opt = matches[0]
++
++            if opt not in self._long_opt:
++                raise NoSuchOption(opt, possibilities=self._long_opt, ctx=self.ctx)
+ 
+         option = self._long_opt[opt]
+         if option.takes_value:
