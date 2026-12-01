@@ -1,0 +1,146 @@
+diff --git a/src/click/shell_completion.py b/src/click/shell_completion.py
+index 9cf2314..1bc5c97 100644
+--- a/src/click/shell_completion.py
++++ b/src/click/shell_completion.py
+@@ -267,6 +267,86 @@ Register-ArgumentCompleter -Native -CommandName %(prog_name)s -ScriptBlock {
+ }
+ """
+ 
++# Nushell custom completions (see https://www.nushell.sh/book/custom_completions.html):
++# a completer is a `def` that returns a list of `{value, description}` records
++# (or `null` to fall back to Nushell's own completions), attached to an
++# `extern` argument with the `shape@completer` annotation. The completer
++# receives the full command line and the cursor position, forwards them to
++# the CLI through the COMP_WORDS / COMP_CWORD env vars, and parses the
++# tab-separated `type<TAB>value<TAB>description` lines the CLI prints back.
++# Tabs and newlines are stripped from the fields on the Python side, so a
++# comma (or any other character) in a value can never break the parse, and
++# the item's help text is passed through as the description. A `file` or
++# `dir` marker means the value is a path, so the completer returns `null`
++# and lets Nushell complete file names itself. Words are split
++# quote-aware, so a quoted argument containing a space (e.g. `"my file"`)
++# stays one word and the cursor word index stays correct.
++_SOURCE_NUSHELL = """\
++def %(complete_func)s_split_words [line: string] {
++    # Split a command line into words, keeping quoted sections (single
++    # or double quotes) together. The quote characters are kept, so the
++    # CLI can re-parse them with split_arg_string.
++    mut words = []
++    mut current = ""
++    mut in_single = false
++    mut in_double = false
++    for ch in ($line | split chars) {
++        if $ch == "'" and not $in_double {
++            $in_single = not $in_single
++            $current = $current + $ch
++        } else if $ch == '"' and not $in_single {
++            $in_double = not $in_double
++            $current = $current + $ch
++        } else if $ch == " " and not $in_single and not $in_double {
++            if ($current | str length) > 0 {
++                $words = $words ++ [$current]
++                $current = ""
++            }
++        } else {
++            $current = $current + $ch
++        }
++    }
++    if ($current | str length) > 0 {
++        $words = $words ++ [$current]
++    }
++    $words
++}
++
++def %(complete_func)s [context: string, position: int] {
++    let line = $context | str substring 0..<$position
++    let words = %(complete_func)s_split_words $line
++    let cword = if ($words | is-empty) {
++        0
++    } else if ($line | str ends-with " ") {
++        $words | length
++    } else {
++        ($words | length) - 1
++    }
++
++    let response = with-env {
++        %(complete_var)s: "nushell_complete",
++        COMP_WORDS: ($words | str join " "),
++        COMP_CWORD: ($cword | into string)
++    } {
++        ^%(prog_name)s | lines
++    }
++
++    let items = $response | each {|row|
++        $row | parse "{type}\\t{value}\\t{description}" | get 0?
++    } | compact
++
++    if ($items | any {|item| $item.type == "file" or $item.type == "dir"}) {
++        null
++    } else {
++        $items | each {|item| {value: $item.value, description: $item.description}}
++    }
++}
++
++extern %(prog_name)s [
++    ...args: string@%(complete_func)s
++]
++"""
++
+ 
+ class _SourceVarsDict(t.TypedDict):
+     complete_func: str
+@@ -577,11 +657,54 @@ def add_completion_class(
+     return cls
+ 
+ 
++# Defined here (rather than with the other built-in shells above) because
++# it registers itself with @add_completion_class, which is defined above.
++@add_completion_class
++class NushellComplete(ShellComplete):
++    """Shell completion for Nushell.
++
++    .. versionadded:: 8.6
++    """
++
++    name: t.ClassVar[str] = "nushell"
++    source_template: t.ClassVar[str] = _SOURCE_NUSHELL
++
++    def get_completion_args(self) -> tuple[list[str], str]:
++        cwords = split_arg_string(os.environ["COMP_WORDS"])
++        cword = int(os.environ["COMP_CWORD"])
++        args = cwords[1:cword]
++
++        try:
++            incomplete = cwords[cword]
++        except IndexError:
++            incomplete = ""
++
++        return args, incomplete
++
++    def format_completion(self, item: CompletionItem[str]) -> str:
++        # Tab-separated wire format: ``type``, ``value``, ``description``.
++        # Tabs and newlines are stripped from the fields first, so a
++        # comma (or any other character) in a value can never break the
++        # parse, and the Nushell script passes ``item.help`` through as
++        # the description instead of discarding it.
++        def _clean(text: str | None) -> str:
++            return (
++                (text or "")
++                .replace("\t", " ")
++                .replace("\n", " ")
++                .replace("\r", " ")
++            )
++
++        return f"{item.type}\t{_clean(item.value)}\t{_clean(item.help)}"
++
++
+ @t.overload
+ def get_completion_class(shell: t.Literal["bash"]) -> type[BashComplete]: ...
+ @t.overload
+ def get_completion_class(shell: t.Literal["fish"]) -> type[FishComplete]: ...
+ @t.overload
++def get_completion_class(shell: t.Literal["nushell"]) -> type[NushellComplete]: ...
++@t.overload
+ def get_completion_class(shell: t.Literal["zsh"]) -> type[ZshComplete]: ...
+ @t.overload
+ def get_completion_class(shell: str) -> type[ShellComplete] | None: ...
