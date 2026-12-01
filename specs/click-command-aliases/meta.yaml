@@ -1,0 +1,12 @@
+name: click-command-aliases
+title: "Command aliases (Group resolves alternate names)"
+difficulty: medium
+files_touched:
+  - src/click/core.py
+regression_subset:
+  - tests/test_commands.py
+  - tests/test_basic.py
+feature_test: test_command_aliases.py
+base_commit: cf19179e8e2fd54c601378cec9e0d21bb12b6fb1
+base_repo: https://github.com/pallets/click
+base_tag: "8.5.1"
