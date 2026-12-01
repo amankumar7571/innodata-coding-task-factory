@@ -1,0 +1,121 @@
+diff --git a/src/click/__init__.py b/src/click/__init__.py
+index a34ab02..1b30a79 100644
+--- a/src/click/__init__.py
++++ b/src/click/__init__.py
+@@ -56,6 +56,8 @@ from .termui import unstyle as unstyle
+ from .types import BOOL as BOOL
+ from .types import Choice as Choice
+ from .types import DateTime as DateTime
++from .types import DURATION as DURATION
++from .types import Duration as Duration
+ from .types import File as File
+ from .types import FLOAT as FLOAT
+ from .types import FloatRange as FloatRange
+diff --git a/src/click/types.py b/src/click/types.py
+index b6e98a9..43b5d29 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -4,11 +4,13 @@ import abc
+ import collections.abc as cabc
+ import enum
+ import os
++import re
+ import stat
+ import sys
+ import typing as t
+ import uuid
+ from datetime import datetime
++from datetime import timedelta
+ from gettext import gettext as _
+ from gettext import ngettext
+ 
+@@ -907,6 +909,79 @@ class UUIDParameterType(ParamType[uuid.UUID]):
+         return "UUID"
+ 
+ 
++class DurationParamType(ParamType[timedelta]):
++    """The duration type parses human duration strings into timedeltas.
++
++    Units are ``d`` (days), ``h`` (hours), ``m`` (minutes) and ``s``
++    (seconds), case-insensitive. Whitespace between a number and its unit
++    is allowed, fractional values are allowed, and units may repeat and
++    appear in any order (``30m1h`` is 90 minutes). Bare digits with no
++    unit mean seconds (``90`` is 90 seconds).
++
++    .. versionadded:: 8.6
++    """
++
++    name = "duration"
++
++    _UNIT_SECONDS: t.ClassVar[dict[str, float]] = {
++        "d": 86400.0,
++        "h": 3600.0,
++        "m": 60.0,
++        "s": 1.0,
++    }
++    _PART_RE: t.ClassVar[t.Pattern[str]] = re.compile(
++        r"(\d+(?:\.\d+)?)\s*([dhmsDHMS])"
++    )
++
++    def convert(
++        self, value: t.Any, param: Parameter | None, ctx: Context | None
++    ) -> timedelta:
++        if isinstance(value, timedelta):
++            return value
++
++        if not isinstance(value, str):
++            self.fail(
++                _("{value!r} is not a valid duration.").format(value=value),
++                param,
++                ctx,
++            )
++
++        text = value.strip()
++
++        if not text:
++            self.fail(
++                _("{value!r} is not a valid duration.").format(value=value),
++                param,
++                ctx,
++            )
++
++        if re.fullmatch(r"\d+(?:\.\d+)?", text):
++            return timedelta(seconds=float(text))
++
++        parts = self._PART_RE.findall(text)
++
++        if not parts or self._PART_RE.sub("", text).strip():
++            self.fail(
++                _("{value!r} is not a valid duration.").format(value=value),
++                param,
++                ctx,
++            )
++
++        total = sum(
++            float(number) * self._UNIT_SECONDS[unit.lower()]
++            for number, unit in parts
++        )
++        return timedelta(seconds=total)
++
++    def __repr__(self) -> str:
++        return "DURATION"
++
++
++#: An alias for :class:`DurationParamType`, so the type is available as
++#: ``click.types.Duration``.
++Duration = DurationParamType
++
++
+ class FileInfoDict(ParamTypeInfoDict):
+     mode: str
+     encoding: str | None
+@@ -1429,6 +1504,9 @@ BOOL: t.Final[BoolParamType] = BoolParamType()
+ #: A UUID parameter.
+ UUID: t.Final[UUIDParameterType] = UUIDParameterType()
+ 
++#: A duration parameter, parsed into a :class:`datetime.timedelta`.
++DURATION: t.Final[DurationParamType] = DurationParamType()
++
+ 
+ class OptionHelpExtra(t.TypedDict, total=False):
+     envvars: tuple[str, ...]

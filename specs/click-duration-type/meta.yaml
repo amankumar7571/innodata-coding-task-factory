@@ -1,0 +1,12 @@
+name: click-duration-type
+title: "Duration parameter type"
+difficulty: easy-medium
+files_touched:
+  - src/click/types.py
+  - src/click/__init__.py
+regression_subset:
+  - tests/test_types/
+feature_test: test_duration_type.py
+base_commit: cf19179e8e2fd54c601378cec9e0d21bb12b6fb1
+base_repo: https://github.com/pallets/click
+base_tag: "8.5.1"
