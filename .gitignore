@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+*.log
+*.tmp
+.coverage
+!evidence/*.log
+# Work dirs created by scripts/validate_dataset.sh (base clone + harbor job output)
+/click/
+/jobs-oracle/
+/jobs-nop/
