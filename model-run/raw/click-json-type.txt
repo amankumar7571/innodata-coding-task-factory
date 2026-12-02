@@ -1,0 +1,56 @@
+```diff
+diff --git a/src/click/__init__.py b/src/click/__init__.py
+index 50f6128..f32f05a 100644
+--- a/src/click/__init__.py
++++ b/src/click/__init__.py
+@@ -62,6 +62,7 @@ from .types import FLOAT as FLOAT
+ from .types import FloatRange as FloatRange
+ from .types import INT as INT
+ from .types import IntRange as IntRange
++from .types import JSON as JSON
+ from .types import ParamType as ParamType
+ from .types import Path as Path
+ from .types import STRING as STRING
+diff --git a/src/click/types.py b/src/click/types.py
+index 754546a..9260655 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -1412,6 +1412,25 @@ class OptionHelpExtra(t.TypedDict, total=False):
+         return []
+ 
+ 
++class JSONParamType(ParamType[t.Any]):
++    name = "json"
++
++    def convert(
++        self, value: t.Any, param: Parameter | None, ctx: Context | None
++    ) -> t.Any:
++        if not isinstance(value, str):
++            return value
++
++        import json
++
++        try:
++            return json.loads(value)
++        except json.JSONDecodeError as e:
++            self.fail(f"{value!r} is not a valid JSON string. {e}", param, ctx)
++
++    def __repr__(self) -> str:
++        return "JSON"
++
++
+ class CompositeParamType(ParamType[_ValueT_co]):
+     """A composite parameter type.  This is a type that can return a
+     value which is itself a tuple of values.  This is useful for
+@@ -1431,6 +1450,9 @@ UUID: t.Final[UUIDParameterType] = UUIDParameterType()
+ #: A UUID parameter.
+ UUID: t.Final[UUIDParameterType] = UUIDParameterType()
+ 
++#: A JSON string parameter.
++JSON: t.Final[JSONParamType] = JSONParamType()
++
+ 
+ class OptionHelpExtra(t.TypedDict, total=False):
+     """Extra information that can be added to an option's help text."""
+
+```

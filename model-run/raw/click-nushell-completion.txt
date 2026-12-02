@@ -1,0 +1,71 @@
+```diff
+--- a/src/click/shell_completion.py
++++ b/src/click/shell_completion.py
+@@ -275,6 +275,32 @@
+ }
+ """
+ 
++_SOURCE_NUSHELL = """\
++def %(complete_func)s [context: string, position: int] {
++    let words = ($context | str substring ..$position | split row ' ')
++    let cursor = (($words | length) - 1)
++    let res = (do {
++        with-env {
++            %(complete_var)s: "nushell_complete"
++            COMP_WORDS: ($words | str join ' ')
++            COMP_CWORD: $cursor
++        } {
++            %(prog_name)s
++        }
++    } | lines | parse "{type},{value}")
++
++    if ($res | any { |it| $it.type in ["file", "dir"] }) {
++        null
++    } else {
++        $res | map { |it| {value: $it.value, description: $it.type} }
++    }
++}
++
++export extern "%(prog_name)s" [
++    ...args: string@%(complete_func)s
++]
++"""
++
+ 
+ class ShellComplete:
+     """Base class for providing shell completion support. A subclass for
+@@ -595,6 +621,32 @@
+     return _available_shells.get(shell)
+ 
+ 
++@add_completion_class
++class NushellComplete(ShellComplete):
++    """Shell completion for Nushell."""
++
++    name: t.ClassVar[str] = "nushell"
++    source_template: t.ClassVar[str] = _SOURCE_NUSHELL
++
++    def get_completion_args(self) -> tuple[list[str], str]:
++        cwords = split_arg_string(os.environ["COMP_WORDS"])
++        cword = int(os.environ["COMP_CWORD"])
++        args = cwords[1:cword]
++
++        try:
++            incomplete = cwords[cword]
++        except IndexError:
++            incomplete = ""
++
++        return args, incomplete
++
++    def format_completion(self, item: CompletionItem[str]) -> str:
++        # Emits type,value lines similar to Bash. Nushell's `parse` handles
++        # the splitting, and the template maps these to records. No extra
++        # escaping is needed as Nushell handles the resulting strings.
++        return f"{item.type},{item.value}"
++
++
+ def split_arg_string(string: str) -> list[str]:
+     """Split an argument string into a list of arguments in a shell
+     aware way. This is used by the completion system to split the
+
+```

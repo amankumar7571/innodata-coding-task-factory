@@ -1,0 +1,97 @@
+```diff
+diff --git a/src/click/__init__.py b/src/click/__init__.py
+index 47f6305a..069be0e7 100644
+--- a/src/click/__init__.py
++++ b/src/click/__init__.py
+@@ -58,6 +58,7 @@ from .types import BOOL as BOOL
+ from .types import Choice as Choice
+ from .types import DateTime as DateTime
++from .types import DelimitedList as DelimitedList
+ from .types import File as File
+ from .types import FLOAT as FLOAT
+ from .types import FloatRange as FloatRange
+diff --git a/src/click/types.py b/src/click/types.py
+index a27633e9..0695029e 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -1251,6 +1251,80 @@ class FuncParamType(ParamType[_ValueT_co], t.Generic[_ValueT_contra, _ValueT_co]
+         return self.func(value)
+ 
+ 
++class DelimitedListInfoDict(ParamTypeInfoDict):
++    type: ParamTypeInfoDict
++    separator: str
++
++
++class DelimitedList(CompositeParamType[list[t.Any]]):
++    """A parameter type that splits a single string value based on a
++    separator and converts each item with an inner type.
++
++    :param type: The inner type to convert each item with.
++    :param separator: The character used to split the value.
++
++    With a ``:`` separator, ``80:443`` is accepted as two items.
++    However, with a ``:`` separator, ``80,443`` is treated as one item
++    and will fail conversion if the inner type is e.g. ``INT``.
++
++    .. versionadded:: 8.5.1
++    """
++
++    def __init__(self, type: t.Any | None = None, separator: str = ",") -> None:
++        self.type: ParamType[t.Any] = convert_type(type)
++        self.separator = separator
++
++    def to_info_dict(self) -> DelimitedListInfoDict:
++        return {
++            "type": self.type.to_info_dict(),
++            "separator": self.separator,
++            **super().to_info_dict(),
++        }
++
++    @property
++    def name(self) -> str:  # type: ignore[override]
++        return f"LIST[{self.type.name}]"
++
++    @property
++    def arity(self) -> int:  # type: ignore[override]
++        return 1
++
++    def convert(
++        self, value: t.Any, param: Parameter | None, ctx: Context | None
++    ) -> list[t.Any]:
++        if isinstance(value, list):
++            return value
++
++        if isinstance(value, tuple):
++            return list(value)
++
++        if not isinstance(value, str):
++            return [self.type(value, param, ctx)]
++
++        items = value.split(self.separator)
++        result = []
++
++        for item in items:
++            if not item or item.isspace():
++                self.fail(
++                    "Empty or whitespace-only items are not allowed.",
++                    param=param,
++                    ctx=ctx,
++                )
++
++            try:
++                result.append(self.type(item, param, ctx))
++            except BadParameter as e:
++                self.fail(f"Item '{item}' failed conversion: {e.message}", param, ctx)
++
++        return result
++
++    def shell_complete(
++        self, ctx: Context, param: Parameter, incomplete: str
++    ) -> list[CompletionItem]:
++        return []
++
++
+ class TupleInfoDict(ParamTypeInfoDict):
+     types: cabc.Sequence[ParamTypeInfoDict]
+```

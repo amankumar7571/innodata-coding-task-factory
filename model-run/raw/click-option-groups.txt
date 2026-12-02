@@ -1,0 +1,60 @@
+```diff
+diff --git a/src/click/core.py b/src/click/core.py
+index 45579982..3a033f2a 100644
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -1296,14 +1296,24 @@ class Command(BaseCommand):
+     def format_options(self, ctx: Context, formatter: HelpFormatter) -> None:
+         """Writes all the options into the formatter if they exist."""
+-        opts = []
++        groups = {}
++        group_order = []
++
+         for param in self.get_params(ctx):
+             rv = param.get_help_record(ctx)
++
+             if rv is not None and not isinstance(param, Argument):
+-                opts.append(rv)
++                help_group = getattr(param, "help_group", None)
++
++                if help_group not in groups:
++                    groups[help_group] = []
++                    group_order.append(help_group)
++
++                groups[help_group].append(rv)
+-        if opts:
++        if None in groups:
+             with formatter.section(_("Options")):
+-                formatter.write_dl(opts)
++                formatter.write_dl(groups[None])
++
++        for group in group_order:
++            if group is not None:
++                with formatter.section(_(f"{group} options")):
++                    formatter.write_dl(groups[group])
+ 
+     def format_arguments(self, ctx: Context, formatter: HelpFormatter) -> None:
+         """Writes all arguments into the formatter, if at least one is documented.
+@@ -3000,6 +3010,7 @@ class Option(Parameter):
+         show_choices: bool = True,
+         show_envvar: bool = False,
+         deprecated: bool | str = False,
++        help_group: str | None = None,
+         **attrs: t.Any,
+     ) -> None:
+         super().__init__(
+@@ -3057,6 +3068,7 @@ class Option(Parameter):
+         self.show_choices = show_choices
+         self.show_envvar = show_envvar
++        self.help_group = help_group
+ 
+         # Phase 5: validate. Raises on illegal kwarg combinations.
+         self._validate(prompt, deprecated)
+@@ -3218,6 +3230,7 @@ class Option(Parameter):
+             flag_value=self.flag_activation_value,
+             count=self.count,
+             hidden=self.hidden,
++            help_group=self.help_group,
+         )
+         return info_dict
+```

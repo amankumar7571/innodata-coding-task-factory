@@ -1,0 +1,43 @@
+```diff
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -1812,6 +1812,38 @@
+         _check_nested_chain(self, name, cmd, register=True)
+         self.commands[name] = cmd
+ 
++    def remove_command(self, name: str) -> None:
++        """Remove a command from the group.
++
++        :param name: The name of the command to remove.
++        :raises KeyError: If the command does not exist.
++        """
++        if name not in self.commands:
++            raise KeyError(name)
++
++        del self.commands[name]
++
++    def rename_command(self, old: str, new: str) -> None:
++        """Rename a command in the group.
++
++        :param old: The current name of the command.
++        :param new: The new name of the command.
++        :raises KeyError: If the old name does not exist.
++        :raises ValueError: If the new name already exists.
++        """
++        if old not in self.commands:
++            raise KeyError(old)
++
++        if new in self.commands:
++            raise ValueError(f"Command {new!r} already exists.")
++
++        cmd = self.commands.pop(old)
++
++        if cmd.name == old:
++            cmd.name = new
++
++        self.commands[new] = cmd
++
+     @t.overload
+     def command(
+         self, __name: str, **kwargs: t.Any
+```

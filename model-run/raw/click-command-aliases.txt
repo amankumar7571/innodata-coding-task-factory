@@ -1,0 +1,77 @@
+```diff
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -1035,6 +1035,7 @@
+     options_metavar: str | None
+     short_help: str | None
+     add_help_option: bool
++    aliases: cabc.Sequence[str]
+     _help_option: Option | None
+     no_args_is_help: bool
+     hidden: bool
+@@ -1052,6 +1053,7 @@
+         add_help_option: bool = True,
+         no_args_is_help: bool = False,
+         hidden: bool = False,
++        aliases: cabc.Sequence[str] | None = None,
+         deprecated: bool | str = False,
+     ) -> None:
+         #: the name the command thinks it has.  Upon registering a command
+@@ -1077,6 +1079,7 @@
+         self._help_option = None
+         self.no_args_is_help = no_args_is_help
+         self.hidden = hidden
++        self.aliases = tuple(aliases or ())
+         self.deprecated = deprecated
+ 
+     def to_info_dict(self, ctx: Context) -> dict[str, t.Any]:
+@@ -1087,6 +1090,7 @@
+             "epilog": self.epilog,
+             "short_help": self.short_help,
+             "hidden": self.hidden,
++            "aliases": list(self.aliases),
+             "deprecated": self.deprecated,
+         }
+ 
+@@ -1808,6 +1812,23 @@
+         name = name or cmd.name
+         if name is None:
+             raise TypeError("Command has no name.")
++
++        for existing_name, existing_cmd in self.commands.items():
++            if existing_name == name:
++                continue
++
++            if name in existing_cmd.aliases:
++                raise ValueError(
++                    f"Name {name!r} is already used as an alias for {existing_name!r}."
++                )
++
++            for alias in cmd.aliases:
++                if alias == existing_name:
++                    raise ValueError(f"Alias {alias!r} is already used by {existing_name!r}.")
++                if alias in existing_cmd.aliases:
++                    raise ValueError(
++                        f"Alias {alias!r} is already used as an alias for {existing_name!r}."
++                    )
++
+         _check_nested_chain(self, name, cmd, register=True)
+         self.commands[name] = cmd
+ 
+@@ -1961,7 +1982,14 @@
+         """Given a context and a command name, this returns a :class:`Command`
+         object if it exists or returns ``None``.
+         """
+-        return self.commands.get(cmd_name)
++        if cmd_name in self.commands:
++            return self.commands[cmd_name]
++
++        for cmd in self.commands.values():
++            if cmd_name in cmd.aliases:
++                return cmd
++
++        return None
+ 
+     def list_commands(self, ctx: Context) -> list[str]:
+         """Returns a list of subcommand names in the order they should appear."""
+```

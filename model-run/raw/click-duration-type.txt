@@ -1,0 +1,89 @@
+```diff
+--- a/src/click/__init__.py
++++ b/src/click/__init__.py
+@@ -55,6 +55,8 @@
+ from .types import BOOL as BOOL
+ from .types import Choice as Choice
+ from .types import DateTime as DateTime
++from .types import DURATION as DURATION
++from .types import DurationParamType as Duration
+ from .types import File as File
+ from .types import FLOAT as FLOAT
+ from .types import FloatRange as FloatRange
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -15,6 +15,7 @@
+ import sys
+ import typing as t
+ import uuid
++from datetime import timedelta
+ from datetime import datetime
+ from gettext import gettext as _
+ from gettext import ngettext
+@@ -591,6 +592,54 @@
+         return "DateTime"
+ 
+ 
++class DurationParamType(ParamType[timedelta]):
++    name = "duration"
++
++    def convert(
++        self, value: t.Any, param: Parameter | None, ctx: Context | None
++    ) -> timedelta:
++        if isinstance(value, timedelta):
++            return value
++
++        if not isinstance(value, str):
++            return super().convert(value, param, ctx)
++
++        if not re.fullmatch(
++            r"(?:\s*(\d+\.?\d*|\.\d+)\s*([dhms]?)\s*)+", value, re.IGNORECASE
++        ):
++            self.fail(f"{value!r} is not a valid duration.", param, ctx)
++
++        total_seconds = 0.0
++
++        for num, unit in re.findall(
++            r"(\d+\.?\d*|\.\d+)\s*([dhms]?)", value, re.IGNORECASE
++        ):
++            v = float(num)
++            u = unit.lower()
++
++            if u == "d":
++                total_seconds += v * 86400
++            elif u == "h":
++                total_seconds += v * 3600
++            elif u == "m":
++                total_seconds += v * 60
++            else:
++                total_seconds += v
++
++        return timedelta(seconds=total_seconds)
++
++    def get_metavar(self, param: Parameter, ctx: Context) -> str:
++        return "DURATION"
++
++    def __repr__(self) -> str:
++        return "Duration"
++
++
++#: An alias for :class:`DurationParamType`.
++#: .. versionadded:: 8.5.1
++Duration = DurationParamType
++
++
+ class _NumberParamTypeBase(
+     ParamType[_ValueT_co, _InputT_contra], t.Generic[_ValueT_co, _InputT_contra]
+ ):
+@@ -1431,6 +1480,9 @@
+ #: A UUID parameter.
+ UUID: t.Final[UUIDParameterType] = UUIDParameterType()
+ 
++#: A duration parameter.
++DURATION: t.Final[DurationParamType] = DurationParamType()
++
+ 
+ class OptionHelpExtra(t.TypedDict, total=False):
+     """The ``extra`` dict of information returned by
+
+```

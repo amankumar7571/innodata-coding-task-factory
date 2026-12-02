@@ -1,0 +1,81 @@
+```diff
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -1371,6 +1371,17 @@
+         parser = self.make_parser(ctx)
+         opts, args, param_order = parser.parse_args(args=args)
+ 
++        all_params = self.get_params(ctx)
++        params_by_name = {p.name: p for p in all_params if p.name}
++        for p in all_params:
++            for other_name in getattr(p, "conflicts_with", ()):
++                if other_name not in params_by_name:
++                    raise ValueError(f"Option '{p.name}' refers to non-existent parameter '{other_name}'.")
++            for other_name in getattr(p, "requires", ()):
++                if other_name not in params_by_name:
++                    raise ValueError(f"Option '{p.name}' refers to non-existent parameter '{other_name}'.")
++
+         for param in iter_params_for_processing(param_order, self.get_params(ctx)):
+             _, args = param.handle_parse_result(ctx, opts, args)
+ 
+@@ -1383,6 +1394,40 @@
+         for name, value in ctx.params.items():
+             if value is UNSET:
+                 ctx.params[name] = None
++
++        if not ctx.resilient_parsing:
++            for p in all_params:
++                if not isinstance(p, Option):
++                    continue
++
++                if not p.conflicts_with and not p.requires:
++                    continue
++
++                p_name = p.name
++                if not p_name:
++                    continue
++
++                source = ctx.get_parameter_source(p_name)
++                if source is None or source == ParameterSource.DEFAULT:
++                    continue
++                if p.count and ctx.params.get(p_name) == 0:
++                    continue
++
++                p_longest = max(p.opts, key=len) if p.opts else p.human_readable_name
++
++                for other_name in p.conflicts_with:
++                    other_p = params_by_name[other_name]
++                    other_source = ctx.get_parameter_source(other_name)
++                    if other_source is not None and other_source != ParameterSource.DEFAULT:
++                        if not (getattr(other_p, "count", False) and ctx.params.get(other_name) == 0):
++                            other_longest = max(other_p.opts, key=len) if other_p.opts else other_p.human_readable_name
++                            raise UsageError(f"{p_longest} conflicts with {other_longest}", ctx=ctx)
++
++                for other_name in p.requires:
++                    other_p = params_by_name[other_name]
++                    other_source = ctx.get_parameter_source(other_name)
++                    if other_source is None or other_source == ParameterSource.DEFAULT or (getattr(other_p, "count", False) and ctx.params.get(other_name) == 0):
++                        other_longest = max(other_p.opts, key=len) if other_p.opts else other_p.human_readable_name
++                        raise UsageError(f"{p_longest} requires {other_longest}", ctx=ctx)
+ 
+         if args and not ctx.allow_extra_args and not ctx.resilient_parsing:
+             ctx.fail(
+@@ -3001,6 +3046,8 @@
+         show_choices: bool = True,
+         show_envvar: bool = False,
+         deprecated: bool | str = False,
++        conflicts_with: cabc.Sequence[str] | None = None,
++        requires: cabc.Sequence[str] | None = None,
+         **attrs: t.Any,
+     ) -> None:
+         super().__init__(
+@@ -3066,6 +3113,8 @@
+         self.show_default = show_default
+         self.show_choices = show_choices
+         self.show_envvar = show_envvar
++        self.conflicts_with: tuple[str, ...] = tuple(conflicts_with or ())
++        self.requires: tuple[str, ...] = tuple(requires or ())
+ 
+         # Phase 5: validate. Raises on illegal kwarg combinations.
+         self._validate(prompt, deprecated)
+```

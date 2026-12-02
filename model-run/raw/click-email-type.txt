@@ -1,0 +1,61 @@
+```diff
+--- a/src/click/__init__.py
++++ b/src/click/__init__.py
+@@ -58,6 +58,8 @@
+ from .types import Choice as Choice
+ from .types import DateTime as DateTime
++from .types import EMAIL as EMAIL
++from .types import EMAIL as Email
+ from .types import File as File
+ from .types import FLOAT as FLOAT
+ from .types import FloatRange as FloatRange
+diff --git a/src/click/types.py b/src/click/types.py
+index a2d490c..b30588a 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -908,6 +908,30 @@
+         return "UUID"
+ 
+ 
++class EmailParamType(ParamType[str]):
++    """A parameter type that validates an email address and returns it
++    lower-cased.
++    """
++
++    name = "email"
++
++    def convert(
++        self, value: t.Any, param: Parameter | None, ctx: Context | None
++    ) -> str:
++        if not isinstance(value, str):
++            value = str(value)
++
++        stripped = value.strip()
++
++        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", stripped):
++            self.fail(
++                _("{value!r} is not a valid email address.").format(value=value),
++                param,
++                ctx,
++            )
++
++        return stripped.lower()
++
++    def __repr__(self) -> str:
++        return "EMAIL"
++
++
+ class FileInfoDict(ParamTypeInfoDict):
+     mode: str
+     encoding: str | None
+@@ -1431,6 +1455,9 @@
+ #: A UUID parameter.
+ UUID: t.Final[UUIDParameterType] = UUIDParameterType()
+ 
++#: An email parameter.
++EMAIL: t.Final[EmailParamType] = EmailParamType()
++
+ 
+ class OptionHelpExtra(t.TypedDict, total=False):
+     """Extra information that may be added by :class:`Option` and other
+```
