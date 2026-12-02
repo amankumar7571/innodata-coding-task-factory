@@ -1,0 +1,1428 @@
+=== FILE: src/click/core.py ===
+```python
+from __future__ import annotations
+
+import collections.abc as cabc
+import enum
+import inspect
+import itertools
+import os
+import sys
+import typing as t
+from gettext import gettext as _
+from gettext import ngettext
+from time import time
+
+from . import types
+from .exceptions import Abort
+from .exceptions import BadArgumentUsage
+from .exceptions import BadOptionUsage
+from .exceptions import BadParameter
+from .exceptions import ClickException
+from .exceptions import MissingParameter
+from .exceptions import NoSuchOption
+from .exceptions import UsageError
+from .formatting import HelpFormatter
+from .formatting import join_options
+from .globals import get_current_context
+from .globals import push_context
+from .parser import OptionParser
+from .parser import split_opt
+from .utils import _check_nested_chain
+from .utils import echo
+from .utils import make_default_short_help
+from .utils import make_str
+from .utils import pacify_flush
+
+if t.TYPE_CHECKING:
+    import shellingham
+
+F = t.TypeVar("F", bound=t.Callable[..., t.Any])
+V = t.TypeVar("V")
+
+
+def _is_unprocessed_parameter(value: t.Any) -> bool:
+    return value is None or value is False
+
+
+class ParameterSource(enum.Enum):
+    """An enumeration that defines where an argument comes from."""
+
+    COMMANDLINE = enum.auto()
+    """The value was provided by the user on the command line."""
+    ENVIRONMENT = enum.auto()
+    """The value was provided by an environment variable."""
+    DEFAULT = enum.auto()
+    """The value is the default specified by the parameter."""
+    DEFAULT_MAP = enum.auto()
+    """The value was provided by a dictionary of default values."""
+    PROMPT = enum.auto()
+    """The value was provided by the user in response to a prompt."""
+
+
+class Context:
+    """The context is an object that is passed around between commands.
+    It stores state that is necessary for the parsing and invocation of
+    commands.
+
+    :param command: The command object that created this context.
+    :param parent: The parent context, if any.
+    :param info_name: The name of the command that created this context.
+    :param obj: An arbitrary object that can be used for any purpose.
+    :param auto_envvar_prefix: The prefix to use for environment variables.
+    :param default_map: A dictionary of default values for parameters.
+    :param terminal_width: The width of the terminal, if known.
+    :param max_content_width: The maximum width of the content in help output.
+    :param resilient_parsing: If enabled, Click will not exit if a parameter
+        cannot be parsed.
+    :param allow_extra_args: If enabled, Click will not exit if extra
+        arguments are provided.
+    :param allow_interspersed_args: If enabled, Click will not exit if
+        arguments are interspersed with options.
+    :param ignore_unknown_options: If enabled, Click will not exit if
+        unknown options are provided.
+    :param help_option_names: A list of names for the help option.
+    :param token_normalize_func: A function that normalizes tokens.
+    :param color: Whether to use color in help output.
+    :param show_default: Whether to show default values in help output.
+
+    .. versionchanged:: 8.0
+        The ``commands`` argument can be a list of command objects.
+
+    .. versionchanged:: 8.2
+        Merged with and replaces the ``MultiContext`` base class.
+    """
+
+    def __init__(
+        self,
+        command: Command,
+        parent: Context | None = None,
+        info_name: str | None = None,
+        obj: t.Any | None = None,
+        auto_envvar_prefix: str | None = None,
+        default_map: t.MutableMapping[str, t.Any] | None = None,
+        terminal_width: int | None = None,
+        max_content_width: int | None = None,
+        resilient_parsing: bool = False,
+        allow_extra_args: bool | None = None,
+        allow_interspersed_args: bool | None = None,
+        ignore_unknown_options: bool | None = None,
+        help_option_names: list[str] | None = None,
+        token_normalize_func: t.Callable[[str], str] | None = None,
+        color: bool | None = None,
+        show_default: bool | None = None,
+    ) -> None:
+        #: The command object that created this context.
+        self.command = command
+        #: The parent context, if any.
+        self.parent = parent
+
+        if info_name is None and parent is not None:
+            info_name = parent.info_name
+
+        #: The name of the command that created this context.
+        self.info_name = info_name
+        #: An arbitrary object that can be used for any purpose.
+        self.obj = obj
+        #: The prefix to use for environment variables.
+        self.auto_envvar_prefix = auto_envvar_prefix
+        #: A dictionary of default values for parameters.
+        self.default_map = default_map
+        #: The width of the terminal, if known.
+        self.terminal_width = terminal_width
+        #: The maximum width of the content in help output.
+        self.max_content_width = max_content_width
+        #: If enabled, Click will not exit if a parameter cannot be parsed.
+        self.resilient_parsing = resilient_parsing
+        #: If enabled, Click will not exit if extra arguments are provided.
+        self.allow_extra_args = allow_extra_args
+        #: If enabled, Click will not exit if arguments are interspersed with
+        #: options.
+        self.allow_interspersed_args = allow_interspersed_args
+        #: If enabled, Click will not exit if unknown options are provided.
+        self.ignore_unknown_options = ignore_unknown_options
+
+        if help_option_names is None:
+            if parent is not None:
+                help_option_names = parent.help_option_names
+            else:
+                help_option_names = ["--help"]
+
+        #: A list of names for the help option.
+        self.help_option_names = help_option_names
+
+        if token_normalize_func is None and parent is not None:
+            token_normalize_func = parent.token_normalize_func
+
+        #: A function that normalizes tokens.
+        self.token_normalize_func = token_normalize_func
+        #: Whether to use color in help output.
+        self.color = color
+        #: Whether to show default values in help output.
+        self.show_default = show_default
+
+        self._close_callbacks: list[t.Callable[[], t.Any]] = []
+        self._depth = 0
+        self._parameter_source: dict[str, ParameterSource] = {}
+
+        if parent is not None:
+            self._depth = parent._depth + 1
+
+        self._meta: dict[str, t.Any] = {}
+
+    def __enter__(self) -> Context:
+        push_context(self)
+        return self
+
+    def __exit__(self, exc_type: t.Any, exc_value: t.Any, tb: t.Any) -> None:
+        self.close()
+
+    def _make_sub_context(self, command: Command) -> Context:
+        """Create a new context for a subcommand."""
+        return Context(
+            command,
+            parent=self,
+            info_name=None,
+            obj=self.obj,
+            auto_envvar_prefix=self.auto_envvar_prefix,
+            default_map=self.default_map,
+            terminal_width=self.terminal_width,
+            max_content_width=self.max_content_width,
+            resilient_parsing=self.resilient_parsing,
+            allow_extra_args=self.allow_extra_args,
+            allow_interspersed_args=self.allow_interspersed_args,
+            ignore_unknown_options=self.ignore_unknown_options,
+            help_option_names=self.help_option_names,
+            token_normalize_func=self.token_normalize_func,
+            color=self.color,
+            show_default=self.show_default,
+        )
+
+    @property
+    def meta(self) -> dict[str, t.Any]:
+        """A dictionary that can be used to store arbitrary state.
+        This is useful for extensions that need to store state on the
+        context.
+        """
+        return self._meta
+
+    def scope(self, cleanup: bool = True) -> t.Iterator[Context]:
+        """A context manager that pushes the context and optionally
+        cleans up on exit.
+        """
+        try:
+            with self:
+                yield self
+        finally:
+            if cleanup:
+                self.close()
+
+    def call_on_close(self, f: t.Callable[[], t.Any]) -> t.Callable[[], t.Any]:
+        """Register a function to be called when the context is closed."""
+        self._close_callbacks.append(f)
+        return f
+
+    def close(self) -> None:
+        """Close the context and call all registered close callbacks."""
+        for f in self._close_callbacks:
+            f()
+        self._close_callbacks = []
+
+    def make_formatter(self) -> HelpFormatter:
+        """Create a new help formatter."""
+        return HelpFormatter(
+            width=self.terminal_width, max_width=self.max_content_width
+        )
+
+    def get_usage(self) -> str:
+        """Return the usage string for the command."""
+        return self.command.get_usage(self)
+
+    def get_help(self) -> str:
+        """Return the help string for the command."""
+        return self.command.get_help(self)
+
+    def exit(self, code: int = 0) -> t.NoReturn:
+        """Exit the program with the given exit code."""
+        sys.exit(code)
+
+    def fail(self, message: str) -> t.NoReturn:
+        """Exit the program with an error message."""
+        raise UsageError(message, self)
+
+    def abort(self) -> t.NoReturn:
+        """Abort the program."""
+        raise Abort()
+
+    def get_parameter_source(self, name: str) -> ParameterSource | None:
+        """Return the source of the parameter with the given name."""
+        return self._parameter_source.get(name)
+
+    def set_parameter_source(self, name: str, source: ParameterSource) -> None:
+        """Set the source of the parameter with the given name."""
+        self._parameter_source[name] = source
+
+
+class BaseCommand:
+    """Base class for all command objects.
+
+    :param name: The name of the command.
+    :param context_settings: A dictionary of context settings.
+    """
+
+    def __init__(
+        self,
+        name: str | None,
+        context_settings: t.MutableMapping[str, t.Any] | None = None,
+    ) -> None:
+        #: The name of the command.
+        self.name = name
+        #: A dictionary of context settings.
+        if context_settings is None:
+            context_settings = {}
+        self.context_settings = context_settings
+
+    def to_info_dict(self, ctx: Context) -> dict[str, t.Any]:
+        """Return a dictionary with information about the command."""
+        return {"name": self.name}
+
+    def __repr__(self) -> str:
+        return f"<{self.__class__.__name__} {self.name}>"
+
+    def get_usage(self, ctx: Context) -> str:
+        """Return the usage string for the command."""
+        formatter = ctx.make_formatter()
+        self.format_usage(ctx, formatter)
+        return formatter.getvalue().rstrip("\n")
+
+    def get_help(self, ctx: Context) -> str:
+        """Return the help string for the command."""
+        formatter = ctx.make_formatter()
+        self.format_help(ctx, formatter)
+        return formatter.getvalue().rstrip("\n")
+
+    def format_usage(self, ctx: Context, formatter: HelpFormatter) -> None:
+        """Format the usage string for the command."""
+
+    def format_help(self, ctx: Context, formatter: HelpFormatter) -> None:
+        """Format the help string for the command."""
+
+    def make_context(
+        self,
+        info_name: str | None,
+        args: list[str],
+        parent: Context | None = None,
+        **extra: t.Any,
+    ) -> Context:
+        """Create a new context for the command."""
+        for key, value in self.context_settings.items():
+            if key not in extra:
+                extra[key] = value
+
+        ctx = Context(self, info_name=info_name, parent=parent, **extra)
+
+        with ctx.scope(cleanup=False):
+            self.parse_args(ctx, args)
+
+        return ctx
+
+    def parse_args(self, ctx: Context, args: list[str]) -> list[str]:
+        """Parse the arguments for the command."""
+        return args
+
+    def invoke(self, ctx: Context) -> t.Any:
+        """Invoke the command."""
+
+    def main(
+        self,
+        args: t.Sequence[str] | None = None,
+        prog_name: str | None = None,
+        complete_var: str | None = None,
+        standalone_mode: bool = True,
+        **extra: t.Any,
+    ) -> t.Any:
+        """The main entry point for the command."""
+        if args is None:
+            args = sys.argv[1:]
+        else:
+            args = list(args)
+
+        if prog_name is None:
+            prog_name = os.path.basename(sys.argv[0])
+
+        if complete_var is None:
+            complete_var = f"_{prog_name.replace('-', '_').upper()}_COMPLETE"
+
+        try:
+            try:
+                with self.make_context(prog_name, args, **extra) as ctx:
+                    rv = self.invoke(ctx)
+                    if not standalone_mode:
+                        return rv
+                    ctx.exit()
+            except (EOFError, KeyboardInterrupt):
+                echo(file=sys.stderr)
+                raise Abort() from None
+            except ClickException as e:
+                if not standalone_mode:
+                    raise
+                e.show()
+                sys.exit(e.exit_code)
+            except Abort:
+                if not standalone_mode:
+                    raise
+                echo(_("Aborted!"), file=sys.stderr)
+                sys.exit(1)
+        except t.NoReturn:
+            raise
+        except Exception:
+            if not standalone_mode:
+                raise
+            sys.stderr.write(f"{_('Runtime error')}: {sys.exc_info()[1]}\n")
+            sys.exit(1)
+
+    def __call__(self, *args: t.Any, **kwargs: t.Any) -> t.Any:
+        """Invoke the command."""
+        return self.main(*args, **kwargs)
+
+
+class Command(BaseCommand):
+    """A command is a base class for all command objects.
+
+    :param name: The name of the command.
+    :param callback: The function to call when the command is invoked.
+    :param params: A list of parameters for the command.
+    :param help: The help string for the command.
+    :param epilog: The epilog for the help string.
+    :param short_help: The short help string for the command.
+    :param options_metavar: The metavar for options in help output.
+    :param add_help_option: Whether to add a help option to the command.
+    :param no_args_is_help: Whether to show help if no arguments are given.
+    :param hidden: Whether to hide the command from help output.
+    :param deprecated: Whether the command is deprecated.
+    :param context_settings: A dictionary of context settings.
+    """
+
+    def __init__(
+        self,
+        name: str | None,
+        callback: t.Callable[..., t.Any] | None = None,
+        params: list[Parameter] | None = None,
+        help: str | None = None,
+        epilog: str | None = None,
+        short_help: str | None = None,
+        options_metavar: str | None = "[OPTIONS]",
+        add_help_option: bool = True,
+        no_args_is_help: bool = False,
+        hidden: bool = False,
+        deprecated: bool = False,
+        context_settings: t.MutableMapping[str, t.Any] | None = None,
+    ) -> None:
+        super().__init__(name, context_settings)
+        #: The function to call when the command is invoked.
+        self.callback = callback
+        #: A list of parameters for the command.
+        if params is None:
+            params = []
+        self.params = params
+        #: The help string for the command.
+        self.help = help
+        #: The epilog for the help string.
+        self.epilog = epilog
+        #: The short help string for the command.
+        self.short_help = short_help
+        #: The metavar for options in help output.
+        self.options_metavar = options_metavar
+        #: Whether to add a help option to the command.
+        self.add_help_option = add_help_option
+        #: Whether to show help if no arguments are given.
+        self.no_args_is_help = no_args_is_help
+        #: Whether to hide the command from help output.
+        self.hidden = hidden
+        #: Whether the command is deprecated.
+        self.deprecated = deprecated
+
+    def to_info_dict(self, ctx: Context) -> dict[str, t.Any]:
+        info_dict = super().to_info_dict(ctx)
+        info_dict.update(
+            params=[param.to_info_dict() for param in self.params],
+            help=self.help,
+            epilog=self.epilog,
+            short_help=self.short_help,
+            hidden=self.hidden,
+            deprecated=self.deprecated,
+        )
+        return info_dict
+
+    def get_short_help_str(self, limit: int = 45) -> str:
+        """Return the short help string for the command."""
+        if self.short_help:
+            return self.short_help
+        if self.help:
+            return make_default_short_help(self.help, limit)
+        return ""
+
+    def format_usage(self, ctx: Context, formatter: HelpFormatter) -> None:
+        pieces = self.collect_usage_pieces(ctx)
+        formatter.write_usage(ctx.info_name, " ".join(pieces))
+
+    def collect_usage_pieces(self, ctx: Context) -> list[str]:
+        rv = [self.options_metavar]
+        for param in self.params:
+            rv.extend(param.get_usage_pieces(ctx))
+        return rv
+
+    def format_help(self, ctx: Context, formatter: HelpFormatter) -> None:
+        self.format_usage(ctx, formatter)
+        self.format_help_text(ctx, formatter)
+        self.format_options(ctx, formatter)
+        self.format_epilog(ctx, formatter)
+
+    def format_help_text(self, ctx: Context, formatter: HelpFormatter) -> None:
+        if self.help:
+            formatter.write_paragraph()
+            with formatter.indentation():
+                formatter.write_text(self.help)
+        elif self.short_help:
+            formatter.write_paragraph()
+            with formatter.indentation():
+                formatter.write_text(self.short_help)
+
+    def format_options(self, ctx: Context, formatter: HelpFormatter) -> None:
+        opts = []
+        for param in self.params:
+            rv = param.get_help_record(ctx)
+            if rv is not None:
+                opts.append(rv)
+
+        if opts:
+            with formatter.section(_("Options")):
+                formatter.write_dl(opts)
+
+    def format_epilog(self, ctx: Context, formatter: HelpFormatter) -> None:
+        if self.epilog:
+            formatter.write_paragraph()
+            with formatter.indentation():
+                formatter.write_text(self.epilog)
+
+    def parse_args(self, ctx: Context, args: list[str]) -> list[str]:
+        if not args and self.no_args_is_help and not ctx.resilient_parsing:
+            echo(ctx.get_help(), color=ctx.color)
+            ctx.exit()
+
+        parser = self.make_parser(ctx)
+        opts, args, param_order = parser.parse_args(args=args)
+
+        for param in param_order:
+            value = opts[param.name]
+            param.consume_value(ctx, value)
+
+        for param in self.params:
+            if param.name not in opts:
+                param.consume_value(ctx, None)
+
+        return args
+
+    def make_parser(self, ctx: Context) -> OptionParser:
+        """Create a new option parser for the command."""
+        parser = OptionParser(ctx)
+        for param in self.params:
+            param.add_to_parser(parser, ctx)
+        return parser
+
+    def get_params(self, ctx: Context) -> list[Parameter]:
+        """Return the list of parameters for the command."""
+        rv = self.params
+        help_option_names = ctx.help_option_names
+        if help_option_names:
+            help_option = Option(
+                help_option_names,
+                is_flag=True,
+                is_eager=True,
+                expose_value=False,
+                callback=self._show_help,
+                help=_("Show this message and exit."),
+            )
+            rv = rv + [help_option]
+        return rv
+
+    def _show_help(self, ctx: Context, param: Parameter, value: t.Any) -> None:
+        if value and not ctx.resilient_parsing:
+            echo(ctx.get_help(), color=ctx.color)
+            ctx.exit()
+
+    def invoke(self, ctx: Context) -> t.Any:
+        if self.callback is not None:
+            return ctx.invoke(self.callback, **ctx.params)
+
+
+class Group(Command):
+    """A group is a command that nests other commands (or more groups).
+
+    :param name: The name of the group command.
+    :param commands: Map names to :class:`Command` objects. Can be a list, which
+        will use :attr:`Command.name` as the keys.
+    :param invoke_without_command: Invoke the group's callback even if a
+        subcommand is not given.
+    :param no_args_is_help: If no arguments are given, show the group's help and
+        exit. Defaults to the opposite of ``invoke_without_command``.
+    :param subcommand_metavar: How to represent the subcommand argument in help.
+        The default will represent whether ``chain`` is set or not.
+    :param chain: Allow passing more than one subcommand argument. After parsing
+        a command's arguments, if any arguments remain another command will be
+        matched, and so on.
+    :param result_callback: A function to call after the group's and
+        subcommand's callbacks. The value returned by the subcommand is passed.
+        If ``chain`` is enabled, the value will be a list of values returned by
+        all the commands. If ``invoke_without_command`` is enabled, the value
+        will be the value returned by the group's callback, or an empty list if
+        ``chain`` is enabled.
+    :param kwargs: Other arguments passed to :class:`Command`.
+
+    .. versionchanged:: 8.0
+        The ``commands`` argument can be a list of command objects.
+
+    .. versionchanged:: 8.2
+        Merged with and replaces the ``MultiCommand`` base class.
+    """
+
+    allow_extra_args = True
+    allow_interspersed_args = False
+
+    #: If set, this is used by the group's :meth:`command` decorator
+    #: as the default :class:`Command` class. This is useful to make all
+    #: subcommands use a custom command class.
+    #:
+    #: .. versionadded:: 8.0
+    command_class: type[Command] | None = None
+
+    #: If set, this is used by the group's :meth:`group` decorator
+    #: as the default :class:`Group` class. This is useful to make all
+    #: subgroups use a custom group class.
+    #:
+    #: If set to the special value :class:`type` (literally
+    #: ``group_class = type``), this group's class will be used as the
+    #: default class. This makes a custom group class continue to make
+    #: custom groups.
+    #:
+    #: .. versionadded:: 8.0
+    group_class: type[Group | type] | None = None
+    # Literal[type] isn't valid, so use Type[type]
+
+    commands: cabc.MutableMapping[str, Command]
+    invoke_without_command: bool
+    subcommand_metavar: str
+    chain: bool
+    _result_callback: t.Callable[..., t.Any] | None
+
+    def __init__(
+        self,
+        name: str | None = None,
+        commands: cabc.MutableMapping[str, Command]
+        | cabc.Sequence[Command]
+        | None = None,
+        invoke_without_command: bool = False,
+        no_args_is_help: bool | None = None,
+        subcommand_metavar: str | None = None,
+        chain: bool = False,
+        result_callback: t.Callable[..., t.Any] | None = None,
+        **kwargs: t.Any,
+    ) -> None:
+        super().__init__(name, **kwargs)
+
+        if commands is None:
+            commands = {}
+        elif isinstance(commands, cabc.Sequence):
+            commands = {c.name: c for c in commands if c.name is not None}
+
+        #: The registered subcommands by their exported names.
+        self.commands = commands
+
+        if no_args_is_help is None:
+            no_args_is_help = not invoke_without_command
+
+        self.no_args_is_help = no_args_is_help
+        self.invoke_without_command = invoke_without_command
+
+        if subcommand_metavar is None:
+            if chain:
+                subcommand_metavar = "[COMMANDS]..."
+            else:
+                subcommand_metavar = "[COMMAND]"
+
+        self.subcommand_metavar = subcommand_metavar
+        self.chain = chain
+        self._result_callback = result_callback
+
+    def to_info_dict(self, ctx: Context) -> dict[str, t.Any]:
+        info_dict = super().to_info_dict(ctx)
+        commands = {}
+
+        for name in self.list_commands(ctx):
+            command = self.get_command(ctx, name)
+
+            if command is None:
+                continue
+
+            sub_ctx = ctx._make_sub_context(command)
+
+            with sub_ctx.scope(cleanup=False):
+                commands[name] = command.to_info_dict(sub_ctx)
+
+        info_dict.update(commands=commands, chain=self.chain)
+        return info_dict
+
+    def add_command(self, cmd: Command, name: str | None = None) -> None:
+        """Registers another :class:`Command` with this group.  If the name
+        is not provided, the name of the command is used.
+        """
+        name = name or cmd.name
+        if name is None:
+            raise TypeError("Command has no name.")
+        _check_nested_chain(self, name, cmd, register=True)
+        self.commands[name] = cmd
+
+    def remove_command(self, name: str) -> None:
+        """Remove a command by name.
+
+        :param name: The name of the command to remove.
+
+        .. versionadded:: 8.2
+        """
+        if name not in self.commands:
+            raise KeyError(name)
+
+        del self.commands[name]
+
+    def rename_command(self, old: str, new: str) -> None:
+        """Rename a registered command.
+
+        :param old: The current name of the command.
+        :param new: The new name for the command.
+
+        .. versionadded:: 8.2
+        """
+        if old not in self.commands:
+            raise KeyError(old)
+
+        if new in self.commands:
+            raise ValueError(f"Command {new!r} already exists.")
+
+        cmd = self.commands.pop(old)
+
+        if cmd.name == old:
+            cmd.name = new
+
+        self.commands[new] = cmd
+
+    @t.overload
+    def command(self, __func: t.Callable[..., t.Any]) -> Command:
+        ...
+
+    @t.overload
+    def command(
+        self,
+        name: str | None = None,
+        cls: type[Command] | None = None,
+        **kwargs: t.Any,
+    ) -> t.Callable[[t.Callable[..., t.Any]], Command]:
+        ...
+
+    def command(
+        self,
+        *args: t.Any,
+        **kwargs: t.Any,
+    ) -> Command | t.Callable[[t.Callable[..., t.Any]], Command]:
+        """A shortcut decorator for declaring and attaching a command to
+        the group. This takes the same arguments as :func:`command` but
+        immediately registers the created command with this group by
+        calling :meth:`add_command`.
+
+        To customise the command class used, set the
+        :attr:`command_class` attribute.
+
+        .. versionchanged:: 8.0
+            Added the ``cls`` parameter.
+        """
+        from .decorators import command
+
+        if self.command_class is not None and "cls" not in kwargs:
+            kwargs["cls"] = self.command_class
+
+        func: t.Callable[..., t.Any] | None = None
+
+        if args and t.callable(args[0]):
+            func = args[0]
+            args = args[1:]
+
+        if func is not None:
+            cmd = command(*args, **kwargs)(func)
+            self.add_command(cmd)
+            return cmd
+
+        def decorator(f: t.Callable[..., t.Any]) -> Command:
+            cmd = command(*args, **kwargs)(f)
+            self.add_command(cmd)
+            return cmd
+
+        return decorator
+
+    @t.overload
+    def group(self, __func: t.Callable[..., t.Any]) -> Group:
+        ...
+
+    @t.overload
+    def group(
+        self,
+        name: str | None = None,
+        cls: type[Group] | None = None,
+        **kwargs: t.Any,
+    ) -> t.Callable[[t.Callable[..., t.Any]], Group]:
+        ...
+
+    def group(
+        self,
+        *args: t.Any,
+        **kwargs: t.Any,
+    ) -> Group | t.Callable[[t.Callable[..., t.Any]], Group]:
+        """A shortcut decorator for declaring and attaching a group to
+        the group. This takes the same arguments as :func:`group` but
+        immediately registers the created group with this group by
+        calling :meth:`add_command`.
+
+        To customise the group class used, set the :attr:`group_class`
+        attribute.
+
+        .. versionchanged:: 8.0
+            Added the ``cls`` parameter.
+        """
+        from .decorators import group
+
+        if self.group_class is not None and "cls" not in kwargs:
+            if self.group_class is type:
+                kwargs["cls"] = type(self)
+            else:
+                kwargs["cls"] = self.group_class
+
+        func: t.Callable[..., t.Any] | None = None
+
+        if args and t.callable(args[0]):
+            func = args[0]
+            args = args[1:]
+
+        if func is not None:
+            grp = group(*args, **kwargs)(func)
+            self.add_command(grp)
+            return grp
+
+        def decorator(f: t.Callable[..., t.Any]) -> Group:
+            grp = group(*args, **kwargs)(f)
+            self.add_command(grp)
+            return grp
+
+        return decorator
+
+    def resolve_command(
+        self, ctx: Context, args: list[str]
+    ) -> tuple[str | None, Command | None, list[str]]:
+        """Given a list of arguments, this returns the name of the command
+        that should be invoked, the command object, and the remaining
+        arguments.
+        """
+        if not args:
+            return None, None, args
+
+        cmd_name = args[0]
+        if ctx.token_normalize_func is not None:
+            cmd_name = ctx.token_normalize_func(cmd_name)
+
+        cmd = self.get_command(ctx, cmd_name)
+        if cmd is not None:
+            return cmd_name, cmd, args[1:]
+
+        return cmd_name, None, args[1:]
+
+    def get_command(self, ctx: Context, cmd_name: str) -> Command | None:
+        """Given a context and a command name, this returns a :class:`Command`
+        object if it exists or returns ``None``.
+        """
+        return self.commands.get(cmd_name)
+
+    def list_commands(self, ctx: Context) -> list[str]:
+        """Returns a list of subcommand names in the order they should appear."""
+        return sorted(self.commands)
+
+    def collect_usage_pieces(self, ctx: Context) -> list[str]:
+        rv = super().collect_usage_pieces(ctx)
+        rv.append(self.subcommand_metavar)
+        return rv
+
+    def format_options(self, ctx: Context, formatter: HelpFormatter) -> None:
+        super().format_options(ctx, formatter)
+        self.format_commands(ctx, formatter)
+
+    def format_commands(self, ctx: Context, formatter: HelpFormatter) -> None:
+        """Extra format methods for multi methods that adds all the commands
+        after the options.
+        """
+        commands = []
+        for subcommand in self.list_commands(ctx):
+            cmd = self.get_command(ctx, subcommand)
+            # What is this, the tool lied about a command.  Ignore it
+            if cmd is None:
+                continue
+            if cmd.hidden:
+                continue
+
+            commands.append((subcommand, cmd))
+
+        # allow for 3 times the default spacing
+        if len(commands):
+            limit = formatter.width - 6 - max(len(cmd[0]) for cmd in commands)
+
+            rows = []
+            for subcommand, cmd in commands:
+                help = cmd.get_short_help_str(limit)
+                rows.append((subcommand, help))
+
+            if rows:
+                with formatter.section(_("Commands")):
+                    formatter.write_dl(rows)
+
+    def parse_args(self, ctx: Context, args: list[str]) -> list[str]:
+        if not args and self.no_args_is_help and not ctx.resilient_parsing:
+            echo(ctx.get_help(), color=ctx.color)
+            ctx.exit()
+
+        rest = super().parse_args(ctx, args)
+
+        if self.chain:
+            ctx.meta["_subcommand_args"] = rest
+            return []
+
+        if not rest:
+            if self.invoke_without_command:
+                return []
+
+            if self.no_args_is_help and not ctx.resilient_parsing:
+                echo(ctx.get_help(), color=ctx.color)
+                ctx.exit()
+
+            return []
+
+        cmd_name, cmd, args = self.resolve_command(ctx, rest)
+        if cmd is None:
+            if ctx.resilient_parsing:
+                return []
+
+            ctx.fail(_("No such command {name!r}.").format(name=cmd_name))
+
+        ctx.meta["_subcommand_name"] = cmd_name
+        ctx.meta["_subcommand_obj"] = cmd
+        return args
+
+    def invoke(self, ctx: Context) -> t.Any:
+        def _process_result(value: t.Any) -> t.Any:
+            if self._result_callback is not None:
+                value = ctx.invoke(self._result_callback, value, **ctx.params)
+            return value
+
+        if not self.chain:
+            cmd_name = ctx.meta.get("_subcommand_name")
+            if cmd_name is not None:
+                cmd = ctx.meta["_subcommand_obj"]
+                sub_ctx = ctx._make_sub_context(cmd)
+                with sub_ctx.scope():
+                    sub_ctx.info_name = cmd_name
+                    rv = cmd.invoke(sub_ctx)
+                    return _process_result(rv)
+
+            rv = super().invoke(ctx)
+            if self.invoke_without_command:
+                return _process_result(rv)
+            return rv
+
+        subcommand_args = ctx.meta.get("_subcommand_args", [])
+        contexts = []
+
+        while subcommand_args:
+            cmd_name, cmd, subcommand_args = self.resolve_command(
+                ctx, subcommand_args
+            )
+            if cmd is None:
+                ctx.fail(_("No such command {name!r}.").format(name=cmd_name))
+
+            sub_ctx = cmd.make_context(cmd_name, subcommand_args, parent=ctx)
+            sub_ctx.info_name = cmd_name
+            contexts.append(sub_ctx)
+            subcommand_args = sub_ctx.args
+
+        rv = super().invoke(ctx)
+        results = []
+        if self.invoke_without_command:
+            results.append(rv)
+
+        for sub_ctx in contexts:
+            with sub_ctx.scope():
+                results.append(sub_ctx.command.invoke(sub_ctx))
+
+        return _process_result(results)
+
+    def result_callback(self, replace: bool = False) -> t.Callable[[F], F]:
+        """A decorator for declaring a result callback."""
+
+        def decorator(f: F) -> F:
+            if replace or self._result_callback is None:
+                self._result_callback = f
+            return f
+
+        return decorator
+
+
+class CommandCollection(Group):
+    """A command collection is a group that nests other groups (or more
+    groups).
+    """
+
+    def __init__(
+        self,
+        name: str | None = None,
+        sources: list[Group] | None = None,
+        **kwargs: t.Any,
+    ) -> None:
+        super().__init__(name, **kwargs)
+        if sources is None:
+            sources = []
+        self.sources = sources
+
+    def to_info_dict(self, ctx: Context) -> dict[str, t.Any]:
+        info_dict = super().to_info_dict(ctx)
+        commands = {}
+
+        for source in self.sources:
+            for name in source.list_commands(ctx):
+                command = source.get_command(ctx, name)
+
+                if command is None:
+                    continue
+
+                sub_ctx = ctx._make_sub_context(command)
+
+                with sub_ctx.scope(cleanup=False):
+                    commands[name] = command.to_info_dict(sub_ctx)
+
+        info_dict.update(commands=commands)
+        return info_dict
+
+    def add_source(self, source: Group) -> None:
+        """Add a source to the collection."""
+        self.sources.append(source)
+
+    def get_command(self, ctx: Context, cmd_name: str) -> Command | None:
+        for source in self.sources:
+            cmd = source.get_command(ctx, cmd_name)
+            if cmd is not None:
+                return cmd
+        return None
+
+    def list_commands(self, ctx: Context) -> list[str]:
+        rv = set()
+        for source in self.sources:
+            rv.update(source.list_commands(ctx))
+        return sorted(rv)
+
+
+class Parameter:
+    """A parameter to a command.
+
+    :param param_decls: The parameter declarations.
+    :param type: The type of the parameter.
+    :param required: Whether the parameter is required.
+    :param default: The default value for the parameter.
+    :param callback: A function to call when the parameter is processed.
+    :param help: The help string for the parameter.
+    :param metavar: The metavar for the parameter in help output.
+    :param expose_value: Whether to expose the value to the command callback.
+    :param is_eager: Whether the parameter is processed before others.
+    :param envvar: The environment variable for the parameter.
+    :param shell_complete: A function for shell completion.
+    :param autocompletion: Deprecated. Use ``shell_complete``.
+    """
+
+    param_type_name = "parameter"
+
+    def __init__(
+        self,
+        param_decls: t.Sequence[str] | None = None,
+        type: types.ParamType | t.Any | None = None,
+        required: bool = False,
+        default: t.Any | t.Callable[[], t.Any] | None = None,
+        callback: t.Callable[[Context, Parameter, t.Any], t.Any] | None = None,
+        help: str | None = None,
+        metavar: str | None = None,
+        expose_value: bool = True,
+        is_eager: bool = False,
+        envvar: str | t.Sequence[str] | None = None,
+        shell_complete: t.Callable[
+            [Context, Parameter, str],
+            t.Sequence[t.Union[str, t.Tuple[str, str], t.Any]],
+        ]
+        | None = None,
+        autocompletion: t.Callable[[Context, list[str], str], list[t.Any]]
+        | None = None,
+    ) -> None:
+        self.name: str
+        self.opts: list[str]
+        self.secondary_opts: list[str]
+        self.name, self.opts, self.secondary_opts = self._parse_decls(
+            param_decls or (), expose_value
+        )
+        self.type = types.convert_type(type, default)
+        self.required = required
+        self.callback = callback
+        self.help = help
+        self.metavar = metavar
+        self.expose_value = expose_value
+        self.is_eager = is_eager
+        self.envvar = envvar
+
+        if autocompletion is not None:
+            import warnings
+
+            warnings.warn(
+                "'autocompletion' is deprecated and will be removed in"
+                " Click 8.1. Use 'shell_complete' instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
+            self._autocompletion = autocompletion
+
+        self.shell_complete = shell_complete
+        self.default = default
+
+    def to_info_dict(self) -> dict[str, t.Any]:
+        return {
+            "name": self.name,
+            "param_type_name": self.param_type_name,
+            "opts": self.opts,
+            "secondary_opts": self.secondary_opts,
+            "type": self.type.to_info_dict(),
+            "required": self.required,
+            "default": self.get_default(None, call=False),
+            "help": self.help,
+            "metavar": self.metavar,
+            "envvar": self.envvar,
+        }
+
+    def __repr__(self) -> str:
+        return f"<{self.__class__.__name__} {self.name}>"
+
+    def _parse_decls(
+        self, decls: t.Sequence[str], expose_value: bool
+    ) -> tuple[str, list[str], list[str]]:
+        raise NotImplementedError()
+
+    def get_usage_pieces(self, ctx: Context) -> list[str]:
+        return []
+
+    def get_help_record(self, ctx: Context) -> tuple[str, str] | None:
+        return None
+
+    def add_to_parser(self, parser: OptionParser, ctx: Context) -> None:
+        pass
+
+    def consume_value(self, ctx: Context, value: t.Any) -> None:
+        """Process the value for the parameter."""
+        if value is None:
+            value = self.get_default(ctx)
+            source = ParameterSource.DEFAULT
+        else:
+            source = ParameterSource.COMMANDLINE
+
+        if _is_unprocessed_parameter(value):
+            if self.required:
+                raise MissingParameter(ctx=ctx, param=self)
+            return
+
+        value = self.process_value(ctx, value)
+        ctx.set_parameter_source(self.name, source)
+
+        if self.expose_value:
+            ctx.params[self.name] = value
+
+        if self.callback is not None:
+            value = self.callback(ctx, self, value)
+
+    def process_value(self, ctx: Context, value: t.Any) -> t.Any:
+        """Convert the value to the correct type."""
+        try:
+            return self.type_cast_value(ctx, value)
+        except BadParameter as e:
+            if ctx.resilient_parsing:
+                return None
+            e.ctx = ctx
+            e.param = self
+            raise e
+
+    def type_cast_value(self, ctx: Context, value: t.Any) -> t.Any:
+        """Convert the value to the correct type."""
+        if value is None:
+            return None
+        return self.type(value, self, ctx)
+
+    def get_default(
+        self, ctx: Context | None, call: bool = True
+    ) -> t.Any | t.Callable[[], t.Any] | None:
+        """Return the default value for the parameter."""
+        if callable(self.default) and call:
+            return self.default()
+        return self.default
+
+
+class Option(Parameter):
+    """An option is a parameter that is preceded by a dash.
+
+    :param param_decls: The option declarations.
+    :param show_default: Whether to show the default value in help output.
+    :param prompt: Whether to prompt for the value if it is not provided.
+    :param confirmation_prompt: Whether to prompt for confirmation.
+    :param prompt_required: Whether the prompt is required.
+    :param hide_input: Whether to hide the input in the prompt.
+    :param is_flag: Whether the option is a flag.
+    :param flag_value: The value to use if the flag is provided.
+    :param multiple: Whether the option can be provided multiple times.
+    :param count: Whether the option should count the number of times it is
+        provided.
+    :param allow_from_autoenv: Whether the option can be provided from an
+        environment variable.
+    :param type: The type of the option.
+    :param help: The help string for the option.
+    :param hidden: Whether to hide the option from help output.
+    :param show_choices: Whether to show the choices for the option in help
+        output.
+    :param show_envvar: Whether to show the environment variable in help output.
+    :param kwargs: Other arguments passed to :class:`Parameter`.
+    """
+
+    param_type_name = "option"
+
+    def __init__(
+        self,
+        param_decls: t.Sequence[str] | None = None,
+        show_default: bool | str | None = None,
+        prompt: bool | str = False,
+        confirmation_prompt: bool | str = False,
+        prompt_required: bool = True,
+        hide_input: bool = False,
+        is_flag: bool | None = None,
+        flag_value: t.Any | None = None,
+        multiple: bool = False,
+        count: bool = False,
+        allow_from_autoenv: bool = True,
+        type: types.ParamType | t.Any | None = None,
+        help: str | None = None,
+        hidden: bool = False,
+        show_choices: bool = True,
+        show_envvar: bool = False,
+        **kwargs: t.Any,
+    ) -> None:
+        if default := kwargs.get("default"):
+            if is_flag is None and flag_value is None and isinstance(default, bool):
+                is_flag = True
+
+        if is_flag is None:
+            is_flag = bool(flag_value is not None)
+
+        super().__init__(param_decls, type=type, help=help, **kwargs)
+        self.show_default = show_default
+        self.prompt = prompt
+        self.confirmation_prompt = confirmation_prompt
+        self.prompt_required = prompt_required
+        self.hide_input = hide_input
+        self.is_flag = is_flag
+        self.flag_value = flag_value
+        self.multiple = multiple
+        self.count = count
+        self.allow_from_autoenv = allow_from_autoenv
+        self.hidden = hidden
+        self.show_choices = show_choices
+        self.show_envvar = show_envvar
+
+        if is_flag and flag_value is None:
+            self.flag_value = True
+
+    def to_info_dict(self) -> dict[str, t.Any]:
+        info_dict = super().to_info_dict()
+        info_dict.update(
+            show_default=self.show_default,
+            prompt=self.prompt,
+            confirmation_prompt=self.confirmation_prompt,
+            hide_input=self.hide_input,
+            is_flag=self.is_flag,
+            flag_value=self.flag_value,
+            multiple=self.multiple,
+            count=self.count,
+            hidden=self.hidden,
+        )
+        return info_dict
+
+    def _parse_decls(
+        self, decls: t.Sequence[str], expose_value: bool
+    ) -> tuple[str, list[str], list[str]]:
+        opts = []
+        secondary_opts = []
+        name = None
+
+        for decl in decls:
+            if not decl.startswith("-"):
+                if name is not None:
+                    raise TypeError(f"Name defined twice: {name!r} and {decl!r}")
+                name = decl
+            else:
+                split = decl.split("/")
+                opts.append(split[0])
+                if len(split) > 1:
+                    secondary_opts.append(split[1])
+
+        if name is None and opts:
+            name = split_opt(opts[0])[1].replace("-", "_").lower()
+
+        if name is None:
+            raise TypeError("Could not determine name for option.")
+
+        return name, opts, secondary_opts
+
+    def get_help_record(self, ctx: Context) -> tuple[str, str] | None:
+        if self.hidden:
+            return None
+
+        any_prefix_is_slash = False
+
+        def _format_opt(opt: str) -> str:
+            nonlocal any_prefix_is_slash
+            prefix, base = split_opt(opt)
+            if prefix == "/":
+                any_prefix_is_slash = True
+            if not self.is_flag and not self.count and self.type.arity > 0:
+                return f"{prefix}{base} {self.make_metavar()}"
+            return f"{prefix}{base}"
+
+        opts = [_format_opt(opt) for opt in self.opts]
+        for opt in self.secondary_opts:
+            opts.append(_format_opt(opt))
+
+        rv = join_options(opts, any_prefix_is_slash)
+        help_str = self.help or ""
+        extra = []
+
+        if self.show_envvar:
+            envvar = self.envvar
+            if envvar is None and self.allow_from_autoenv and ctx.auto_envvar_prefix:
+                envvar = f"{ctx.auto_envvar_prefix}_{self.name.upper()}"
+            if envvar:
+                if isinstance(envvar, (list, tuple)):
+                    envvar = ", ".join(envvar)
+                extra.append(_("env var: {name}").format(name=envvar))
+
+        if self.default is not None and (
+            self.show_default is True
+            or (self.show_default is None and ctx.show_default)
+            or isinstance(self.show_default, str)
+        ):
+            if isinstance(self.show_default, str):
+                default_str = self.show_default
+            else:
+                default_str = make_str(self.get_default(ctx, call=False))
+            extra.append(_("default: {default}").format(default=default_str))
+
+        if self.required:
+            extra.append(_("required"))
+
+        if extra:
+            help_str = f"{help_str}  [{'; '.join(extra)}]"
+
+        return rv, help_str
+
+    def make_metavar(self) -> str:
+        if self.metavar is not None:
+            return self.metavar
+        return self.type.get_metavar(self)
+
+    def add_to_parser(self, parser: OptionParser, ctx: Context) -> None:
+        def _parser_callback(value: t.Any, state: t.Any) -> None:
+            if self.is_flag and self.secondary_opts and value in self.secondary_opts:
+                value = False
+            elif self.is_flag:
+                value = self.flag_value
+            elif self.count:
+                value = state.opts.get(self.name, 0) + 1
+            parser.add_option_to_state(self.name, value, state)
+
+        for opt in self.opts:
+            parser.add_option(opt, self.name, obj=self, callback=_parser_callback)
+        for opt in self.secondary_opts:
+            parser.add_option(opt, self.name, obj=self, callback=_parser_callback)
+
+
+class Argument(Parameter):
+    """An argument is a positional parameter.
+
+    :param param_decls: The argument declarations.
+    :param nargs: The number of arguments.
+    :param type: The type of the argument.
+    :param kwargs: Other arguments passed to :class:`Parameter`.
+    """
+
+    param_type_name = "argument"
+
+    def __init__(
+        self,
+        param_decls: t.Sequence[str],
+        required: bool | None = None,
+        nargs: int = 1,
+        type: types.ParamType | t.Any | None = None,
+        **kwargs: t.Any,
+    ) -> None:
+        if required is None:
+            if nargs < 0:
+                required = False
+            else:
+                required = True
+
+        super().__init__(param_decls, type=type, required=required, **kwargs)
+        self.nargs = nargs
+
+    def to_info_dict(self) -> dict[str, t.Any]:
+        info_dict = super().to_info_dict()
+        info_dict.update(nargs=self.nargs)
+        return info_dict
+
+    def _parse_decls(
+        self, decls: t.Sequence[str], expose_value: bool
+    ) -> tuple[str, list[str], list[str]]:
+        if not decls:
+            raise TypeError("Could not determine name for argument.")
+        if len(decls) > 1:
+            raise TypeError("Arguments take exactly one name.")
+        name = decls[0]
+        return name, [], []
+
+    def get_usage_pieces(self, ctx: Context) -> list[str]:
+        metavar = self.make_metavar()
+        if not self.required:
+            metavar = f"[{metavar}]"
+        if self.nargs < 0:
+            metavar = f"{metavar}..."
+        elif self.nargs > 1:
+            metavar = f"{metavar}...{self.nargs}"
+        return [metavar]
+
+    def make_metavar(self) -> str:
+        if self.metavar is not None:
+            return self.metavar
+        return self.type.get_metavar(self)
+
+    def add_to_parser(self, parser: OptionParser, ctx: Context) -> None:
+        parser.add_argument(self.name, obj=self, nargs=self.nargs)
+```
+=== END FILE: src/click/core.py ===

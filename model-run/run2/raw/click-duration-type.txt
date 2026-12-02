@@ -1,0 +1,147 @@
+{
+  "candidates": [
+    {
+      "content": {},
+      "finishReason": "RECITATION",
+      "index": 0,
+      "finishMessage": "The generated content was filtered because it may contain material that resembles existing copyrighted works. Try rephrasing the prompt. If you think this was an error, [send feedback](https://aistudio.google.com/docs/troubleshooting).",
+      "citationMetadata": {
+        "citationSources": [
+          {
+            "startIndex": 1837,
+            "endIndex": 2152,
+            "uri": "https://github.com/doblabs/click-hotoffthehamster",
+            "license": "BSD - 3 - Clause"
+          },
+          {
+            "startIndex": 2290,
+            "endIndex": 2550,
+            "uri": "https://github.com/v--/click",
+            "license": "BSD - 3 - Clause"
+          },
+          {
+            "startIndex": 2442,
+            "endIndex": 2810,
+            "uri": "https://github.com/v--/click",
+            "license": "BSD - 3 - Clause"
+          },
+          {
+            "startIndex": 2868,
+            "endIndex": 3549,
+            "uri": "https://github.com/doblabs/click-hotoffthehamster",
+            "license": "BSD - 3 - Clause"
+          },
+          {
+            "startIndex": 4926,
+            "endIndex": 5624,
+            "uri": "",
+            "license": ""
+          },
+          {
+            "startIndex": 6292,
+            "endIndex": 6595,
+            "uri": "https://nrel.github.io/rex/_autosummary/rex.utilities.cli_dtypes.ListType.html",
+            "license": ""
+          },
+          {
+            "startIndex": 7588,
+            "endIndex": 7870,
+            "uri": "",
+            "license": ""
+          },
+          {
+            "startIndex": 8792,
+            "endIndex": 9194,
+            "uri": "https://github.com/pallets/click",
+            "license": "BSD - 3 - Clause"
+          },
+          {
+            "startIndex": 9447,
+            "endIndex": 10024,
+            "uri": "",
+            "license": ""
+          },
+          {
+            "startIndex": 10327,
+            "endIndex": 10769,
+            "uri": "https://rudiments.readthedocs.io/en/latest/_modules/click/types.html",
+            "license": ""
+          },
+          {
+            "startIndex": 10648,
+            "endIndex": 11041,
+            "uri": "https://github.com/alexeev-prog/click",
+            "license": "BSD - 3 - Clause"
+          },
+          {
+            "startIndex": 11132,
+            "endIndex": 11701,
+            "uri": "",
+            "license": ""
+          },
+          {
+            "startIndex": 14381,
+            "endIndex": 14940,
+            "uri": "https://github.com/KOSASIH/algokit-cli",
+            "license": "MIT"
+          },
+          {
+            "startIndex": 15640,
+            "endIndex": 15903,
+            "uri": "https://rudiments.readthedocs.io/en/latest/_modules/click/types.html",
+            "license": ""
+          },
+          {
+            "startIndex": 15810,
+            "endIndex": 16087,
+            "uri": "https://rudiments.readthedocs.io/en/latest/_modules/click/types.html",
+            "license": ""
+          },
+          {
+            "startIndex": 16023,
+            "endIndex": 16405,
+            "uri": "https://rudiments.readthedocs.io/en/latest/_modules/click/types.html",
+            "license": ""
+          },
+          {
+            "startIndex": 16836,
+            "endIndex": 17166,
+            "uri": "https://github.com/alexeev-prog/click",
+            "license": "BSD - 3 - Clause"
+          },
+          {
+            "startIndex": 17280,
+            "endIndex": 17887,
+            "uri": "https://github.com/alexeev-prog/click",
+            "license": "BSD - 3 - Clause"
+          },
+          {
+            "startIndex": 32637,
+            "endIndex": 33004,
+            "uri": "https://github.com/alexeev-prog/click",
+            "license": "BSD - 3 - Clause"
+          },
+          {
+            "startIndex": 36701,
+            "endIndex": 37034,
+            "uri": "https://github.com/alexeev-prog/click",
+            "license": "BSD - 3 - Clause"
+          }
+        ]
+      }
+    }
+  ],
+  "usageMetadata": {
+    "promptTokenCount": 3613,
+    "totalTokenCount": 3613,
+    "promptTokensDetails": [
+      {
+        "modality": "TEXT",
+        "tokenCount": 3613
+      }
+    ],
+    "serviceTier": "standard"
+  },
+  "modelVersion": "gemini-3-flash-preview",
+  "responseId": "GuIOa-iNFNiNkPIP1ZrL4AM"
+}

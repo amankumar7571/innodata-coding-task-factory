@@ -1,0 +1,973 @@
+=== FILE: src/click/types.py ===
+```python
+from __future__ import annotations
+
+import enum
+import inspect
+import os
+import pathlib
+import re
+import typing as t
+from collections import abc as cabc
+from datetime import datetime
+
+from ._l10n import _
+from ._l10n import ngettext
+from .exceptions import BadParameter
+from .utils import LazyLoadVar
+from .utils import safecall
+
+if t.TYPE_CHECKING:
+    from .core import Context
+    from .core import Parameter
+    from .shell_completion import CompletionItem
+
+_ValueT = t.TypeVar("_ValueT")
+_ValueT_co = t.TypeVar("_ValueT_co", bound=t.Any, covariant=True)
+
+
+class ParamTypeInfoDict(t.TypedDict):
+    name: str
+
+
+class ParamType(t.Generic[_ValueT_co]):
+    """Represents the type of a parameter. Validates and converts values
+    from the command line or Python into the correct type.
+
+    To implement a custom type, subclass this and implement
+    :meth:`convert`.
+
+    See :ref:`custom-types` for more information.
+    """
+
+    #: the descriptive name of this type, as displayed in the help text
+    #: for the parameter.
+    name: str
+
+    #: If a type should appear multi-line in the help text, this can be
+    #: set to ``True``.
+    envvar_list_splitter: t.ClassVar[str | None] = None
+
+    def to_info_dict(self) -> ParamTypeInfoDict:
+        """Gather information about this type to be serialized to JSON.
+
+        .. versionadded:: 8.0
+        """
+        return {"name": self.name}
+
+    def __call__(
+        self,
+        value: t.Any,
+        param: Parameter | None = None,
+        ctx: Context | None = None,
+    ) -> _ValueT_co:
+        """Call :meth:`convert`."""
+        return self.convert(value, param, ctx)
+
+    def get_metavar(self, param: Parameter, ctx: Context) -> str | None:
+        """Returns the metavar default for this type, or ``None`` if no
+        default exists.
+        """
+        return self.name.upper()
+
+    def get_missing_message(self, param: Parameter, ctx: Context | None) -> str | None:
+        """Return a message for the user if the value is missing.
+
+        .. versionadded:: 8.2.0 Added ``ctx`` argument.
+        """
+        return None
+
+    def convert(
+        self,
+        value: t.Any,
+        param: Parameter | None,
+        ctx: Context | None,
+    ) -> _ValueT_co:
+        """Convert the value from the parser into the correct type.
+
+        :param value: The value to convert.
+        :param param: The parameter that is being converted.
+        :param ctx: The current context.
+        """
+        return t.cast(_ValueT_co, value)
+
+    def split_envvar_value(self, rv: str) -> cabc.Iterable[str]:
+        """Given a value from an envvar, split it into an iterable of
+        strings. This is only used if :attr:`envvar_list_splitter` is
+        set.
+        """
+        if self.envvar_list_splitter is None:
+            return [rv]
+
+        return rv.split(self.envvar_list_splitter)
+
+    def fail(
+        self,
+        message: str,
+        param: Parameter | None = None,
+        ctx: Context | None = None,
+    ) -> t.NoReturn:
+        """Helper method to raise a :exc:`BadParameter` exception.
+        Should be used from :meth:`convert` if validation fails.
+        """
+        raise BadParameter(message, ctx=ctx, param=param)
+
+    def shell_complete(
+        self, ctx: Context, param: Parameter, incomplete: str
+    ) -> list[CompletionItem]:
+        """Return a list of completions for the incomplete value.
+
+        :param ctx: Invocation context for this command.
+        :param param: The parameter that is requesting completion.
+        :param incomplete: Value being completed. May be empty.
+
+        .. versionadded:: 8.0
+        """
+        return []
+
+
+class StringParamType(ParamType[str]):
+    """The default type that accepts any string and does no validation.
+    It can be accessed as ``click.STRING``.
+    """
+
+    name: str = "text"
+
+    def __repr__(self) -> str:
+        return "STRING"
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> str:
+        if isinstance(value, bytes):
+            enc = "utf-8"
+            if ctx is not None:
+                enc = ctx.terminal_encoding
+            return value.decode(enc)
+        return str(value)
+
+
+class IntParamType(ParamType[int]):
+    """A type that accepts integers. It can be accessed as ``click.INT``."""
+
+    name: str = "integer"
+
+    def __repr__(self) -> str:
+        return "INT"
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> int:
+        if isinstance(value, int):
+            return value
+
+        try:
+            return int(value)
+        except (ValueError, TypeError):
+            self.fail(_("{value!r} is not a valid integer.").format(value=value), param, ctx)
+
+
+class IntRange(IntParamType):
+    """A type that accepts integers within a range (inclusive by
+    default).
+
+    :param min: The minimum value.
+    :param max: The maximum value.
+    :param min_open: The minimum value is exclusive.
+    :param max_open: The maximum value is exclusive.
+    :param clamp: If the value is outside the range, clamp it instead of
+        failing.
+    """
+
+    name: str = "integer range"
+
+    def __init__(
+        self,
+        min: int | None = None,
+        max: int | None = None,
+        min_open: bool = False,
+        max_open: bool = False,
+        clamp: bool = False,
+    ) -> None:
+        self.min = min
+        self.max = max
+        self.min_open = min_open
+        self.max_open = max_open
+        self.clamp = clamp
+
+    def to_info_dict(self) -> ParamTypeInfoDict:
+        return {
+            **super().to_info_dict(),
+            "min": self.min,
+            "max": self.max,
+            "min_open": self.min_open,
+            "max_open": self.max_open,
+            "clamp": self.clamp,
+        }
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> int:
+        rv = super().convert(value, param, ctx)
+
+        if self.clamp:
+            if self.min is not None and rv < self.min:
+                return self.min
+
+            if self.max is not None and rv > self.max:
+                return self.max
+
+        if (
+            self.min is not None
+            and (rv < self.min or (self.min_open and rv == self.min))
+        ) or (
+            self.max is not None
+            and (rv > self.max or (self.max_open and rv == self.max))
+        ):
+            mode = "open" if self.min_open or self.max_open else "closed"
+            msg = _("{value!r} is not in the {mode} range {range}.")
+
+            if self.min is None:
+                range_str = f"x < {self.max}" if self.max_open else f"x <= {self.max}"
+            elif self.max is None:
+                range_str = f"x > {self.min}" if self.min_open else f"x >= {self.min}"
+            else:
+                l_bracket = "(" if self.min_open else "["
+                r_bracket = ")" if self.max_open else "]"
+                range_str = f"{l_bracket}{self.min}, {self.max}{r_bracket}"
+
+            self.fail(msg.format(value=rv, mode=mode, range=range_str), param, ctx)
+
+        return rv
+
+    def __repr__(self) -> str:
+        return f"IntRange({self.min!r}, {self.max!r})"
+
+
+class FloatParamType(ParamType[float]):
+    """A type that accepts floating point numbers. It can be accessed as
+    ``click.FLOAT``.
+    """
+
+    name: str = "float"
+
+    def __repr__(self) -> str:
+        return "FLOAT"
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> float:
+        if isinstance(value, float):
+            return value
+
+        try:
+            return float(value)
+        except (ValueError, TypeError):
+            self.fail(_("{value!r} is not a valid float.").format(value=value), param, ctx)
+
+
+class FloatRange(FloatParamType):
+    """A type that accepts floating point numbers within a range
+    (inclusive by default).
+
+    :param min: The minimum value.
+    :param max: The maximum value.
+    :param min_open: The minimum value is exclusive.
+    :param max_open: The maximum value is exclusive.
+    :param clamp: If the value is outside the range, clamp it instead of
+        failing.
+    """
+
+    name: str = "float range"
+
+    def __init__(
+        self,
+        min: float | None = None,
+        max: float | None = None,
+        min_open: bool = False,
+        max_open: bool = False,
+        clamp: bool = False,
+    ) -> None:
+        self.min = min
+        self.max = max
+        self.min_open = min_open
+        self.max_open = max_open
+        self.clamp = clamp
+
+    def to_info_dict(self) -> ParamTypeInfoDict:
+        return {
+            **super().to_info_dict(),
+            "min": self.min,
+            "max": self.max,
+            "min_open": self.min_open,
+            "max_open": self.max_open,
+            "clamp": self.clamp,
+        }
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> float:
+        rv = super().convert(value, param, ctx)
+
+        if self.clamp:
+            if self.min is not None and rv < self.min:
+                return self.min
+
+            if self.max is not None and rv > self.max:
+                return self.max
+
+        if (
+            self.min is not None
+            and (rv < self.min or (self.min_open and rv == self.min))
+        ) or (
+            self.max is not None
+            and (rv > self.max or (self.max_open and rv == self.max))
+        ):
+            mode = "open" if self.min_open or self.max_open else "closed"
+            msg = _("{value!r} is not in the {mode} range {range}.")
+
+            if self.min is None:
+                range_str = f"x < {self.max}" if self.max_open else f"x <= {self.max}"
+            elif self.max is None:
+                range_str = f"x > {self.min}" if self.min_open else f"x >= {self.min}"
+            else:
+                l_bracket = "(" if self.min_open else "["
+                r_bracket = ")" if self.max_open else "]"
+                range_str = f"{l_bracket}{self.min}, {self.max}{r_bracket}"
+
+            self.fail(msg.format(value=rv, mode=mode, range=range_str), param, ctx)
+
+        return rv
+
+    def __repr__(self) -> str:
+        return f"FloatRange({self.min!r}, {self.max!r})"
+
+
+class BoolParamType(ParamType[bool]):
+    """A type that accepts boolean values. The following values are
+    supported, and are case-insensitive:
+
+    -   ``True``: ``true``, ``t``, ``1``, ``yes``, ``y``
+    -   ``False``: ``false``, ``f``, ``0``, ``no``, ``n``
+
+    It can be accessed as ``click.BOOL``.
+    """
+
+    name: str = "boolean"
+
+    def __repr__(self) -> str:
+        return "BOOL"
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> bool:
+        if isinstance(value, bool):
+            return value
+
+        if isinstance(value, str):
+            lowered = value.lower()
+
+            if lowered in {"true", "t", "1", "yes", "y"}:
+                return True
+
+            if lowered in {"false", "f", "0", "no", "n"}:
+                return False
+
+        self.fail(_("{value!r} is not a valid boolean.").format(value=value), param, ctx)
+
+
+class UUIDParameterType(ParamType[pathlib.Path]):
+    """A type that accepts UUID values. It can be accessed as
+    ``click.UUID``.
+    """
+
+    name: str = "uuid"
+
+    def __repr__(self) -> str:
+        return "UUID"
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> t.Any:
+        import uuid
+
+        if isinstance(value, uuid.UUID):
+            return value
+
+        try:
+            return uuid.UUID(hex=value)
+        except (ValueError, TypeError):
+            try:
+                return uuid.UUID(value)
+            except (ValueError, TypeError):
+                self.fail(_("{value!r} is not a valid UUID.").format(value=value), param, ctx)
+
+
+class File(ParamType[t.IO[t.Any]]):
+    """A type that represents a file for reading or writing.
+
+    :param mode: The mode to open the file with.
+    :param encoding: The encoding of the file.
+    :param errors: The error handling strategy for the file.
+    :param lazy: Whether to open the file lazily (on demand).
+    :param atomic: Whether to write the file atomically.
+
+    See :ref:`file-args` for more information.
+    """
+
+    name: str = "filename"
+
+    def __init__(
+        self,
+        mode: str = "r",
+        encoding: str | None = None,
+        errors: str | None = "strict",
+        lazy: bool | None = None,
+        atomic: bool = False,
+    ) -> None:
+        self.mode = mode
+        self.encoding = encoding
+        self.errors = errors
+        self.atomic = atomic
+
+        if lazy is None:
+            if "r" in mode:
+                lazy = True
+            else:
+                lazy = False
+
+        self.lazy = lazy
+
+    def to_info_dict(self) -> ParamTypeInfoDict:
+        return {
+            **super().to_info_dict(),
+            "mode": self.mode,
+            "encoding": self.encoding,
+            "errors": self.errors,
+            "lazy": self.lazy,
+            "atomic": self.atomic,
+        }
+
+    def __repr__(self) -> str:
+        return f"File({self.mode!r})"
+
+    def resolve_lazy_flag(self, value: t.Any) -> bool:
+        if self.lazy is not None:
+            return self.lazy
+        if value == "-":
+            return False
+        elif "r" in self.mode:
+            return True
+        return False
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> t.IO[t.Any]:
+        if _is_file_like(value):
+            return value
+
+        from .utils import open_filename
+
+        try:
+            lazy = self.resolve_lazy_flag(value)
+            if lazy:
+                return LazyLoadVar(
+                    lambda: open_filename(
+                        value, self.mode, self.encoding, self.errors, self.atomic
+                    )
+                )  # type: ignore
+
+            return open_filename(
+                value, self.mode, self.encoding, self.errors, self.atomic
+            )
+        except OSError as e:
+            self.fail(
+                _("Could not open file {filename!r}: {error}").format(
+                    filename=value, error=e.strerror
+                ),
+                param,
+                ctx,
+            )
+
+
+class Path(ParamType[t.Any]):
+    """A type that represents a path on the filesystem.
+
+    :param exists: The path must exist.
+    :param file_okay: The path must be a file.
+    :param dir_okay: The path must be a directory.
+    :param writable: The path must be writable.
+    :param readable: The path must be readable.
+    :param resolve_path: Resolve the path (make it absolute and follow
+        symlinks).
+    :param allow_dash: Allow the path to be ``-`` (stdin/stdout).
+    :param path_type: The type to return the path as (e.g. ``str`` or
+        ``pathlib.Path``).
+    :param executable: The path must be executable.
+
+    See :ref:`path-args` for more information.
+    """
+
+    name: str = "path"
+
+    def __init__(
+        self,
+        exists: bool = False,
+        file_okay: bool = True,
+        dir_okay: bool = True,
+        writable: bool = False,
+        readable: bool = True,
+        resolve_path: bool = False,
+        allow_dash: bool = False,
+        path_type: type | None = None,
+        executable: bool = False,
+    ) -> None:
+        self.exists = exists
+        self.file_okay = file_okay
+        self.dir_okay = dir_okay
+        self.writable = writable
+        self.readable = readable
+        self.resolve_path = resolve_path
+        self.allow_dash = allow_dash
+        self.path_type = path_type
+        self.executable = executable
+
+        if not file_okay and not dir_okay:
+            raise TypeError("Both file_okay and dir_okay cannot be False.")
+
+    def to_info_dict(self) -> ParamTypeInfoDict:
+        return {
+            **super().to_info_dict(),
+            "exists": self.exists,
+            "file_okay": self.file_okay,
+            "dir_okay": self.dir_okay,
+            "writable": self.writable,
+            "readable": self.readable,
+            "resolve_path": self.resolve_path,
+            "allow_dash": self.allow_dash,
+            "path_type": (
+                None if self.path_type is None else self.path_type.__name__
+            ),
+            "executable": self.executable,
+        }
+
+    def coerce_path_result(self, rv: str | os.PathLike[str]) -> t.Any:
+        if self.path_type is not None:
+            return self.path_type(rv)
+        return rv
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> t.Any:
+        rv = value
+
+        is_dash = self.allow_dash and rv in (b"-", "-")
+
+        if not is_dash:
+            if self.resolve_path:
+                rv = os.path.realpath(rv)
+
+            try:
+                st = os.stat(rv)
+            except OSError:
+                st = None
+
+            if self.exists and st is None:
+                self.fail(
+                    _("Path {path!r} does not exist.").format(path=value), param, ctx
+                )
+
+            if not self.file_okay and st is not None and os.path.isfile(rv):
+                self.fail(
+                    _("Path {path!r} is a file.").format(path=value), param, ctx
+                )
+
+            if not self.dir_okay and st is not None and os.path.isdir(rv):
+                self.fail(
+                    _("Path {path!r} is a directory.").format(path=value), param, ctx
+                )
+
+            if self.writable and not os.access(rv, os.W_OK):
+                self.fail(
+                    _("Path {path!r} is not writable.").format(path=value), param, ctx
+                )
+
+            if self.executable and not os.access(rv, os.X_OK):
+                self.fail(
+                    _("Path {path!r} is not executable.").format(path=value), param, ctx
+                )
+
+            if self.readable and not os.access(rv, os.R_OK):
+                self.fail(
+                    _("Path {path!r} is not readable.").format(path=value), param, ctx
+                )
+
+        return self.coerce_path_result(rv)
+
+
+class ChoiceInfoDict(ParamTypeInfoDict, t.Generic[_ValueT_co]):
+    choices: tuple[_ValueT_co, ...]
+    case_sensitive: bool
+
+
+class Choice(ParamType[_ValueT_co], t.Generic[_ValueT_co]):
+    """The choice type allows a value to be checked against a fixed set
+    of supported values.
+
+    You may pass any iterable value which will be converted to a tuple
+    and thus will only be iterated once.
+
+    The resulting value will always be one of the originally passed choices.
+    See :meth:`normalize_choice` for more info on the mapping of strings
+    to choices. See :ref:`choice-opts` for an example.
+
+    :param case_sensitive: Set to false to make choices case
+        insensitive. Defaults to true.
+
+    .. versionchanged:: 8.4.0
+        Now generic in the choice value type. Parameterize with the type of
+        the choice values (``Choice[HashType]`` for an enum, ``Choice[str]``
+        for plain strings) to enable type-checked consumers.
+
+    .. versionchanged:: 8.2.0
+        Non-``str`` ``choices`` are now supported. It can additionally be any
+        iterable. Before you were not recommended to pass anything but a list or
+        tuple.
+
+    .. versionadded:: 8.2.0
+        Choice normalization can be overridden via :meth:`normalize_choice`.
+    """
+
+    name: str = "choice"
+
+    choices: tuple[_ValueT_co, ...]
+    case_sensitive: bool
+
+    def __init__(
+        self, choices: cabc.Iterable[_ValueT_co], case_sensitive: bool = True
+    ) -> None:
+        self.choices = tuple(choices)
+        self.case_sensitive = case_sensitive
+
+    def to_info_dict(self) -> ChoiceInfoDict[_ValueT_co]:
+        return {
+            "choices": self.choices,
+            "case_sensitive": self.case_sensitive,
+            **super().to_info_dict(),
+        }
+
+    def _normalized_mapping(
+        self, ctx: Context | None = None
+    ) -> cabc.Mapping[_ValueT_co, str]:
+        """
+        Returns mapping where keys are the original choices and the values are
+        the normalized values that are accepted via the command line.
+
+        This is a simple wrapper around :meth:`normalize_choice`, use that
+        instead which is supported.
+        """
+        return {
+            choice: self.normalize_choice(
+                choice=choice,
+                ctx=ctx,
+            )
+            for choice in self.choices
+        }
+
+    def normalize_choice(self, choice: object, ctx: Context | None) -> str:
+        """
+        Normalize a choice value, used to map a passed string to a choice.
+        Each choice must have a unique normalized value.
+
+        By default uses :meth:`Context.token_normalize_func` and if not case
+        sensitive, convert it to a casefolded value.
+
+        .. versionadded:: 8.2.0
+        """
+        import enum
+
+        normed_value = choice.name if isinstance(choice, enum.Enum) else str(choice)
+
+        if ctx is not None and ctx.token_normalize_func is not None:
+            normed_value = ctx.token_normalize_func(normed_value)
+
+        if not self.case_sensitive:
+            normed_value = normed_value.casefold()
+
+        return normed_value
+
+    def get_metavar(self, param: Parameter, ctx: Context) -> str | None:
+        if param.param_type_name == "option" and not param.show_choices:  # type: ignore[attr-defined]
+            choice_metavars = [
+                convert_type(type(choice)).name.upper() for choice in self.choices
+            ]
+            choices_str = "|".join([*dict.fromkeys(choice_metavars)])
+        else:
+            choices_str = "|".join(
+                [str(i) for i in self._normalized_mapping(ctx=ctx).values()]
+            )
+
+        # Use curly braces to indicate a required argument.
+        if param.required and param.param_type_name == "argument":
+            return f"{{{choices_str}}}"
+
+        # Use square braces to indicate an option or optional argument.
+        return f"[{choices_str}]"
+
+    def get_missing_message(self, param: Parameter, ctx: Context | None) -> str:
+        """
+        Message shown when no choice is passed.
+
+        .. versionchanged:: 8.2.0 Added ``ctx`` argument.
+        """
+        return _("Choose from:\n\t{choices}").format(
+            choices=",\n\t".join(self._normalized_mapping(ctx=ctx).values())
+        )
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> _ValueT_co:
+        """
+        For a given value from the parser, normalize it and find its
+        matching normalized value in the list of choices. Then return the
+        matched "original" choice.
+        """
+        normed_value = self.normalize_choice(choice=value, ctx=ctx)
+        normalized_mapping = self._normalized_mapping(ctx=ctx)
+
+        try:
+            return next(
+                original
+                for original, normalized in normalized_mapping.items()
+                if normalized == normed_value
+            )
+        except StopIteration:
+            self.fail(
+                self.get_invalid_choice_message(value=value, ctx=ctx),
+                param=param,
+                ctx=ctx,
+            )
+
+    def get_invalid_choice_message(self, value: t.Any, ctx: Context | None) -> str:
+        """Get the error message when the given choice is invalid.
+
+        :param value: The invalid value.
+
+        .. versionadded:: 8.2
+        """
+        normalized_values = list(self._normalized_mapping(ctx=ctx).values())
+        choices_str = ", ".join(map(repr, normalized_values))
+        message = ngettext(
+            "{value!r} is not {choice}.",
+            "{value!r} is not one of {choices}.",
+            len(self.choices),
+        ).format(value=value, choice=choices_str, choices=choices_str)
+
+        from difflib import get_close_matches
+
+        from .exceptions import _format_possibilities
+
+        normed_value = self.normalize_choice(value, ctx)
+        possibilities = get_close_matches(normed_value, normalized_values)
+
+        if possibilities:
+            message = f"{message} {_format_possibilities(possibilities)}"
+
+        return message
+
+    def __repr__(self) -> str:
+        return _("Choice({choices})").format(choices=list(self.choices))
+
+    def shell_complete(
+        self, ctx: Context, param: Parameter, incomplete: str
+    ) -> list[CompletionItem]:
+        """Complete choices that start with the incomplete value.
+
+        :param ctx: Invocation context for this command.
+        :param param: The parameter that is requesting completion.
+        :param incomplete: Value being completed. May be empty.
+
+        .. versionadded:: 8.0
+        """
+        from click.shell_completion import CompletionItem
+
+        str_choices = [self.normalize_choice(choice, ctx) for choice in self.choices]
+        if self.case_sensitive:
+            matched = (c for c in str_choices if c.startswith(incomplete))
+        else:
+            incomplete = incomplete.lower()
+            matched = (c for c in str_choices if c.lower().startswith(incomplete))
+
+        return [CompletionItem(c) for c in matched]
+
+
+class DateTimeInfoDict(ParamTypeInfoDict):
+    formats: list[str]
+
+
+class DateTime(ParamType[datetime]):
+    """The :class:`DateTime` type converts strings into Python
+    :class:`datetime.datetime` objects.
+
+    The format strings which are checked are configurable, but default to
+    some common (non-ISO8601) ISO8601-like formats.
+
+    :param formats: A list of date format strings, in the order they
+                    should be tested. For details as to the meaning of
+                    the format strings, see ``time.strftime``.
+    """
+
+    name: str = "datetime"
+
+    def __init__(self, formats: cabc.Iterable[str] | None = None) -> None:
+        self.formats: list[str] = list(formats) if formats else ["%Y-%m-%d", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"]
+
+    def to_info_dict(self) -> DateTimeInfoDict:
+        return {
+            **super().to_info_dict(),
+            "formats": self.formats,
+        }
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> datetime:
+        if isinstance(value, datetime):
+            return value
+
+        for format in self.formats:
+            try:
+                return datetime.strptime(value, format)
+            except (ValueError, TypeError):
+                continue
+
+        self.fail(
+            _("{value!r} is not a valid datetime format. Allowed formats: {formats}").format(
+                value=value, formats=", ".join(self.formats)
+            ),
+            param,
+            ctx,
+        )
+
+    def __repr__(self) -> str:
+        return "DateTime"
+
+
+class TupleInfoDict(ParamTypeInfoDict):
+    types: list[ParamTypeInfoDict]
+
+
+class Tuple(ParamType[t.Tuple[t.Any, ...]]):
+    """The :class:`Tuple` type is used for options or arguments that
+    take a fixed number of values. It is created by passing a list or
+    tuple of types to the constructor.
+
+    :param types: A list of types to use for the tuple.
+    """
+
+    def __init__(self, types: cabc.Iterable[t.Any]) -> None:
+        self.types: list[ParamType[t.Any]] = [convert_type(ty) for ty in types]
+
+    def to_info_dict(self) -> TupleInfoDict:
+        return {
+            **super().to_info_dict(),
+            "types": [ty.to_info_dict() for ty in self.types],
+        }
+
+    @property
+    def name(self) -> str:  # type: ignore
+        return f"<{' '.join(ty.name for ty in self.types)}>"
+
+    def __repr__(self) -> str:
+        return f"Tuple({self.types!r})"
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> t.Tuple[t.Any, ...]:
+        if len(value) != len(self.types):
+            self.fail(
+                _("Expected {n} values but got {m}.").format(
+                    n=len(self.types), m=len(value)
+                ),
+                param,
+                ctx,
+            )
+
+        return tuple(ty.convert(v, param, ctx) for ty, v in zip(self.types, value))
+
+
+class UnprocessedParamType(ParamType[t.Any]):
+    """A type that does no conversion or validation. It can be accessed
+    as ``click.UNPROCESSED``.
+    """
+
+    name: str = "text"
+
+    def __repr__(self) -> str:
+        return "UNPROCESSED"
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> t.Any:
+        return value
+
+
+class FuncParamType(ParamType[_ValueT]):
+    """A type that uses a function for conversion."""
+
+    def __init__(self, func: cabc.Callable[[t.Any], _ValueT]) -> None:
+        self.name: str = getattr(func, "__name__", "func")
+        self.func = func
+
+    def convert(
+        self, value: t.Any, param: Parameter | None, ctx: Context | None
+    ) -> _ValueT:
+        try:
+            return self.func(value)
+        except (ValueError, TypeError) as e:
+            self.fail(str(e), param, ctx)
+        except BadParameter:
+            raise
+        except Exception as e:
+            self.fail(f"Unexpected error: {e}", param, ctx)
+
+
+def convert_type(ty: t.Any, default: t.Any | None = None) -> ParamType[t.Any]:
+    """Converts a value into a :class:`ParamType` object.
+
+    :param ty: The value to convert.
+    :param default: The default type to use if no type can be determined.
+    """
+    if ty is None and default is not None:
+        return convert_type(default)
+
+    if isinstance(ty, ParamType):
+        return ty
+
+    if ty is str or ty is None:
+        return STRING
+    if ty is int:
+        return INT
+    if ty is float:
+        return FLOAT
+    if ty is bool:
+        return BOOL
+    if isinstance(ty, (list, tuple)):
+        return Tuple(ty)
+    if callable(ty):
+        return FuncParamType(ty)
+
+    raise TypeError(f"The type {ty!r} is not supported.")
+
+
+def _is_file_like(obj: t.Any) -> bool:
+    return hasattr(obj, "read") or hasattr(obj, "write")
+
+
+STRING = StringParamType()
+INT = IntParamType()
+FLOAT = FloatParamType()
+BOOL = BoolParamType()
+UUID = UUIDParameterType()
+UNPROCESSED = UnprocessedParamType()
+```
+=== END FILE: src/click/types.py ===
