@@ -1,0 +1,146 @@
+{
+  "score": "0/10",
+  "results": [
+    {
+      "task": "click-command-aliases",
+      "files": [
+        "src/click/core.py"
+      ],
+      "prompt_bytes": 13187,
+      "call_attempts": 2,
+      "reply_bytes": 0,
+      "verdict": "FAIL",
+      "reason": "Gemini call failed (helper error, 2 attempts)"
+    },
+    {
+      "task": "click-option-relationships",
+      "files": [
+        "src/click/core.py"
+      ],
+      "prompt_bytes": 17221,
+      "call_attempts": 2,
+      "reply_bytes": 0,
+      "verdict": "FAIL",
+      "reason": "Gemini call failed (helper error, 2 attempts)"
+    },
+    {
+      "task": "click-option-groups",
+      "files": [
+        "src/click/core.py"
+      ],
+      "prompt_bytes": 8110,
+      "call_attempts": 2,
+      "reply_bytes": 0,
+      "verdict": "FAIL",
+      "reason": "Gemini call failed (helper error, 2 attempts)"
+    },
+    {
+      "task": "click-group-remove-rename",
+      "files": [
+        "src/click/core.py"
+      ],
+      "prompt_bytes": 8873,
+      "call_attempts": 1,
+      "reply_bytes": 49805,
+      "files_found": [
+        "src/click/core.py"
+      ],
+      "line_counts": {
+        "src/click/core.py": [
+          3825,
+          1424
+        ]
+      },
+      "verdict": "FAIL",
+      "reason": "emission problems: src/click/core.py: only 1424 lines vs pristine 3825 (incomplete emission \u2014 unchanged sections omitted)"
+    },
+    {
+      "task": "click-email-type",
+      "files": [
+        "src/click/__init__.py",
+        "src/click/types.py"
+      ],
+      "prompt_bytes": 12704,
+      "call_attempts": 2,
+      "reply_bytes": 0,
+      "verdict": "FAIL",
+      "reason": "Gemini call failed (helper error, 2 attempts)"
+    },
+    {
+      "task": "click-duration-type",
+      "files": [
+        "src/click/__init__.py",
+        "src/click/types.py"
+      ],
+      "prompt_bytes": 13610,
+      "call_attempts": 2,
+      "reply_bytes": 4423,
+      "verdict": "FAIL",
+      "reason": "Gemini call failed (helper error, 2 attempts)"
+    },
+    {
+      "task": "click-json-type",
+      "files": [
+        "src/click/__init__.py",
+        "src/click/types.py"
+      ],
+      "prompt_bytes": 11900,
+      "call_attempts": 2,
+      "reply_bytes": 0,
+      "verdict": "FAIL",
+      "reason": "Gemini call failed (helper error, 2 attempts)"
+    },
+    {
+      "task": "click-delimited-list-type",
+      "files": [
+        "src/click/__init__.py",
+        "src/click/types.py"
+      ],
+      "prompt_bytes": 16458,
+      "call_attempts": 2,
+      "reply_bytes": 0,
+      "verdict": "FAIL",
+      "reason": "Gemini call failed (helper error, 2 attempts)"
+    },
+    {
+      "task": "click-choice-suggestions",
+      "files": [
+        "src/click/types.py"
+      ],
+      "prompt_bytes": 12750,
+      "call_attempts": 2,
+      "reply_bytes": 30036,
+      "files_found": [
+        "src/click/types.py"
+      ],
+      "line_counts": {
+        "src/click/types.py": [
+          1437,
+          969
+        ]
+      },
+      "verdict": "FAIL",
+      "reason": "emission problems: src/click/types.py: only 969 lines vs pristine 1437 (incomplete emission \u2014 unchanged sections omitted)"
+    },
+    {
+      "task": "click-nushell-completion",
+      "files": [
+        "src/click/shell_completion.py"
+      ],
+      "prompt_bytes": 17444,
+      "call_attempts": 1,
+      "reply_bytes": 20756,
+      "files_found": [
+        "src/click/shell_completion.py"
+      ],
+      "line_counts": {
+        "src/click/shell_completion.py": [
+          796,
+          657
+        ]
+      },
+      "verdict": "FAIL",
+      "reason": "emission problems: src/click/shell_completion.py: only 657 lines vs pristine 796 (incomplete emission \u2014 unchanged sections omitted)"
+    }
+  ]
+}
