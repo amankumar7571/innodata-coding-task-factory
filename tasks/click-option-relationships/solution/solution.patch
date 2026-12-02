@@ -1,0 +1,182 @@
+diff --git a/src/click/core.py b/src/click/core.py
+index e4b6b57..2ebc1aa 100644
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -957,6 +957,63 @@ class Context:
+         return self._parameter_source.get(name)
+ 
+ 
++def _resolve_relationship_target(
++    entry: str, params: cabc.Sequence[Parameter]
++) -> Parameter | None:
++    """Resolve a ``conflicts_with``/``requires`` entry to a parameter.
++
++    Entries may be given as the parameter name (``"yaml"``), the long
++    option (``"--yaml"``), or a short option (``"-y"``).
++    """
++    normalized = entry.lstrip("-").replace("-", "_")
++
++    for param in params:
++        if entry in param.opts or normalized == param.name:
++            return param
++
++    return None
++
++
++def _longest_option_name(param: Parameter) -> str:
++    """The longest long option of a parameter, for error messages."""
++    long_opts = [opt for opt in param.opts if opt.startswith("--")]
++
++    if long_opts:
++        return max(long_opts, key=len)
++
++    if param.opts:
++        return param.opts[0]
++
++    return f"--{param.name}"
++
++
++def _is_option_supplied(ctx: Context, param: Parameter) -> bool:
++    """Whether a parameter was actually supplied with a non-default value.
++
++    A value from the default (or the default map) does not count, and a
++    ``count`` option at 0 or a ``multiple`` option with no values does not
++    count either. Command line, environment variable, and prompt sources
++    all count as supplied.
++    """
++    source = ctx.get_parameter_source(param.name)
++
++    if source is None or source in (
++        ParameterSource.DEFAULT,
++        ParameterSource.DEFAULT_MAP,
++    ):
++        return False
++
++    value = ctx.params.get(param.name)
++
++    if getattr(param, "count", False) and value == 0:
++        return False
++
++    if getattr(param, "multiple", False) and value in ((), []):
++        return False
++
++    return True
++
++
+ class Command:
+     """Commands are the basic building block of command line interfaces in
+     Click.  A basic command handles command line parsing and might dispatch
+@@ -1077,6 +1134,15 @@ class Command:
+         self.hidden = hidden
+         self.deprecated = deprecated
+ 
++        for param in self.params:
++            if isinstance(param, Option):
++                for entry in (*param.conflicts_with, *param.requires):
++                    if _resolve_relationship_target(entry, self.params) is None:
++                        raise ValueError(
++                            f"Option {param.name!r} references unknown parameter"
++                            f" {entry!r} in its conflicts_with/requires list."
++                        )
++
+     def to_info_dict(self, ctx: Context) -> dict[str, t.Any]:
+         return {
+             "name": self.name,
+@@ -1384,6 +1450,8 @@ class Command:
+             if value is UNSET:
+                 ctx.params[name] = None
+ 
++        self._validate_option_relationships(ctx)
++
+         if args and not ctx.allow_extra_args and not ctx.resilient_parsing:
+             ctx.fail(
+                 ngettext(
+@@ -1397,6 +1465,52 @@ class Command:
+         ctx._opt_prefixes.update(parser._opt_prefixes)
+         return args
+ 
++    def _validate_option_relationships(self, ctx: Context) -> None:
++        """Validate ``conflicts_with`` / ``requires`` on supplied options.
++
++        Runs after all parameter processing, so environment variables,
++        defaults, and prompts are already accounted for. A relationship
++        only fires when the option was actually supplied with a
++        non-default value (see :func:`_is_option_supplied`).
++        """
++        if ctx.resilient_parsing:
++            return
++
++        params = self.get_params(ctx)
++
++        for param in params:
++            if not isinstance(param, Option):
++                continue
++
++            if not _is_option_supplied(ctx, param):
++                continue
++
++            own_name = _longest_option_name(param)
++
++            for entry in param.conflicts_with:
++                other = _resolve_relationship_target(entry, params)
++
++                if other is None or other is param:
++                    continue
++
++                if _is_option_supplied(ctx, other):
++                    raise UsageError(
++                        f"{own_name} conflicts with {_longest_option_name(other)}",
++                        ctx=ctx,
++                    )
++
++            for entry in param.requires:
++                other = _resolve_relationship_target(entry, params)
++
++                if other is None or other is param:
++                    continue
++
++                if not _is_option_supplied(ctx, other):
++                    raise UsageError(
++                        f"{own_name} requires {_longest_option_name(other)}",
++                        ctx=ctx,
++                    )
++
+     def invoke(self, ctx: Context) -> t.Any:
+         """Given a context, this invokes the attached callback (if it exists)
+         in the right way.
+@@ -2999,6 +3113,8 @@ class Option(Parameter):
+         show_choices: bool = True,
+         show_envvar: bool = False,
+         deprecated: bool | str = False,
++        conflicts_with: cabc.Sequence[str] | None = None,
++        requires: cabc.Sequence[str] | None = None,
+         **attrs: t.Any,
+     ) -> None:
+         super().__init__(
+@@ -3053,6 +3169,17 @@ class Option(Parameter):
+         self.show_default = show_default
+         self.show_choices = show_choices
+         self.show_envvar = show_envvar
++        #: Names of other parameters this option conflicts with. Stored
++        #: as given (option strings such as ``"--yaml"`` or parameter
++        #: names); resolved against the command's parameters at
++        #: decoration time and at parse time.
++        #:
++        #: .. versionadded:: 8.6
++        self.conflicts_with = tuple(conflicts_with or ())
++        #: Names of other parameters this option requires to be supplied.
++        #:
++        #: .. versionadded:: 8.6
++        self.requires = tuple(requires or ())
+ 
+         # Phase 5: validate. Raises on illegal kwarg combinations.
+         self._validate(prompt, deprecated)
+@@ -3216,6 +3343,8 @@ class Option(Parameter):
+             flag_value=self.flag_activation_value,
+             count=self.count,
+             hidden=self.hidden,
++            conflicts_with=list(self.conflicts_with),
++            requires=list(self.requires),
+         )
+         return info_dict
+ 
