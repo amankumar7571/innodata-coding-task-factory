@@ -1,0 +1,203 @@
+You are implementing a feature in pallets/click 8.5.1 (Python). The click source checkout is at /app. Make your changes to the files under src/click/.
+
+# Task
+
+# Named option groups in help output
+
+## Goal
+Add a `help_group` parameter to `Option` so `--help` renders related options under
+their own headings.
+
+## API
+- `Option.__init__(..., help_group: str | None = None)` — store it; include it in
+  `to_info_dict()`.
+
+## Behaviour (pinned — test the exact strings)
+- Section heading format: `f"{group} options:"` (e.g. `Connection options:`).
+- The ungrouped `Options:` section comes FIRST; grouped sections follow in
+  first-declaration order (not alphabetical).
+- Within each section, options keep declaration order.
+- A command with no `help_group` anywhere produces help output byte-identical to the
+  pre-feature output.
+- Grouped options still parse and reach the callback normally.
+
+## Constraints
+- Only `Command.format_options()` changes; `get_help_record` is unchanged. Work in
+  `/app`. Verify with: `python -m pytest /tests/test_option_groups.py -q`
+  and the regression subset `python -m pytest /app/tests/test_options.py /app/tests/test_formatting.py -q`.
+
+# Relevant source code (excerpts from the pristine click 8.5.1 checkout)
+
+## src/click/core.py — Command.format_options (lines 1296–1310)
+```python
+    def format_options(self, ctx: Context, formatter: HelpFormatter) -> None:
+        """Writes all the options into the formatter if they exist."""
+        opts = []
+        for param in self.get_params(ctx):
+            rv = param.get_help_record(ctx)
+            if rv is not None and not isinstance(param, Argument):
+                opts.append(rv)
+
+        if opts:
+            with formatter.section(_("Options")):
+                formatter.write_dl(opts)
+
+    def format_arguments(self, ctx: Context, formatter: HelpFormatter) -> None:
+        """Writes all arguments into the formatter, if at least one is documented.
+
+```
+
+## src/click/core.py — Parameter.to_info_dict (lines 2417–2445)
+```python
+    def to_info_dict(self) -> dict[str, t.Any]:
+        """Gather information that could be useful for a tool generating
+        user-facing documentation.
+
+        Use :meth:`click.Context.to_info_dict` to traverse the entire
+        CLI structure.
+
+        .. versionchanged:: 8.3.0
+            Returns ``None`` for the :attr:`default` if it was not set.
+
+        .. versionadded:: 8.0
+        """
+        return {
+            "name": self.name,
+            "param_type_name": self.param_type_name,
+            "opts": self.opts,
+            "secondary_opts": self.secondary_opts,
+            "type": self.type.to_info_dict(),
+            "required": self.required,
+            "nargs": self.nargs,
+            "multiple": self.multiple,
+            "default": self._hide_unset(self.default),
+            "envvar": self.envvar,
+            "help": self.help,
+        }
+
+    def __repr__(self) -> str:
+        return f"<{self.__class__.__name__} {self.name}>"
+
+```
+
+## src/click/core.py — Option.__init__ (start) (lines 2983–3060)
+```python
+    def __init__(
+        self,
+        param_decls: cabc.Sequence[str] | None = None,
+        show_default: bool | str | None = None,
+        prompt: bool | str = False,
+        confirmation_prompt: bool | str = False,
+        prompt_required: bool = True,
+        hide_input: bool = False,
+        is_flag: bool | None = None,
+        flag_value: t.Any = UNSET,
+        multiple: bool = False,
+        count: bool = False,
+        allow_from_autoenv: bool = True,
+        type: types.ParamType[t.Any] | t.Any | None = None,
+        help: str | None = None,
+        hidden: bool = False,
+        show_choices: bool = True,
+        show_envvar: bool = False,
+        deprecated: bool | str = False,
+        **attrs: t.Any,
+    ) -> None:
+        super().__init__(
+            param_decls,
+            type=type,
+            multiple=multiple,
+            deprecated=deprecated,
+            help=help,
+            **attrs,
+        )
+
+        # Phase 1: prompt-related attributes. ``_infer_flag_kind`` reads ``self.prompt``
+        # and ``self.prompt_required`` so this must run first.
+        if prompt is True:
+            if not self.name:
+                raise TypeError("'name' is required with 'prompt=True'.")
+
+            prompt_text = self.name.replace("_", " ").capitalize()
+        elif prompt is False:
+            prompt_text = None
+        else:
+            prompt_text = prompt
+
+        self.prompt = prompt_text
+        self.confirmation_prompt = confirmation_prompt
+        self.prompt_required = prompt_required
+        self.hide_input = hide_input
+        self.hidden = hidden
+
+        # Phase 2: flag-kind inference.
+        self.is_flag, self._flag_needs_value = self._infer_flag_kind(
+            is_flag, flag_value
+        )
+
+        # Phase 3: type inference. Override the type set by :meth:`Parameter.__init__`
+        # when this option is a flag or a count.
+        self.type = self._pick_type(type, flag_value, count, self.is_flag)
+
+        # Phase 4: store the raw ``flag_value`` and ``count`` settings.
+        # ``self.flag_value`` and ``self.default`` deliberately keep the :data:`UNSET`
+        # sentinel when the user didn't pass them. Auto-derived values are resolved
+        # lazily in :meth:`_resolve_lazy_default` and :attr:`flag_activation_value`.
+        # Keeping the raw values means ``is UNSET`` reliably answers "did the user pass
+        # this?", and any future feature needing the same distinction can reuse it
+        # without reintroducing parallel "was it explicit?" tracking.
+        self.flag_value = flag_value
+        self.count = count
+        if count and self.default is UNSET:
+            self.default = 0
+
+        self.allow_from_autoenv = allow_from_autoenv
+        self.show_default = show_default
+        self.show_choices = show_choices
+        self.show_envvar = show_envvar
+
+        # Phase 5: validate. Raises on illegal kwarg combinations.
+        self._validate(prompt, deprecated)
+
+    @property
+```
+
+## src/click/core.py — Option.to_info_dict (lines 3200–3230)
+```python
+    def to_info_dict(self) -> dict[str, t.Any]:
+        """
+        .. versionchanged:: 8.5.0
+            ``default`` and ``flag_value`` reflect the auto-derived values (``False``
+            for unset boolean-flag defaults, ``True`` for unset boolean-flag activation
+            values, etc.) when no explicit value was passed, matching what the function
+            would receive at call time.
+
+        .. versionchanged:: 8.3.0
+            Returns ``None`` for the :attr:`flag_value` if it was not set.
+        """
+        info_dict = super().to_info_dict()
+        info_dict.update(
+            default=self._hide_unset(self._resolve_lazy_default(self.default)),
+            prompt=self.prompt,
+            is_flag=self.is_flag,
+            flag_value=self.flag_activation_value,
+            count=self.count,
+            hidden=self.hidden,
+        )
+        return info_dict
+
+    def get_default(
+        self, ctx: Context, call: bool = True
+    ) -> t.Any | t.Callable[[], t.Any] | None:
+        """Return the default value for this option.
+
+        Several auto-derived defaults are resolved lazily here rather than eagerly in
+        :meth:`__init__`. This keeps :attr:`default` raw at construction time, so
+        ``self.default is UNSET`` reliably answers "did the user pass a default?" for
+        anything that needs to distinguish "absent" from a chosen value. The resolution
+```
+
+
+# Output format
+
+Output ONLY a single unified diff (git-style, with `a/` and `b/` path prefixes, e.g. `diff --git a/src/click/core.py b/src/click/core.py`) implementing the feature, inside one ```diff fenced code block. No explanation, no prose outside the fence, no tests. The diff must apply cleanly to the pristine click 8.5.1 checkout with `git apply`.
