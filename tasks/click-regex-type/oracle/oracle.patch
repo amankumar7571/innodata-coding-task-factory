@@ -1,0 +1,93 @@
+diff --git a/src/click/__init__.py b/src/click/__init__.py
+index a34ab02..c1e62c8 100644
+--- a/src/click/__init__.py
++++ b/src/click/__init__.py
+@@ -63,6 +63,8 @@ from .types import INT as INT
+ from .types import IntRange as IntRange
+ from .types import ParamType as ParamType
+ from .types import Path as Path
++from .types import REGEX as REGEX
++from .types import Regex as Regex
+ from .types import STRING as STRING
+ from .types import Tuple as Tuple
+ from .types import UNPROCESSED as UNPROCESSED
+diff --git a/src/click/types.py b/src/click/types.py
+index b6e98a9..ea21e09 100644
+--- a/src/click/types.py
++++ b/src/click/types.py
+@@ -4,6 +4,7 @@ import abc
+ import collections.abc as cabc
+ import enum
+ import os
++import re
+ import stat
+ import sys
+ import typing as t
+@@ -907,6 +908,57 @@ class UUIDParameterType(ParamType[uuid.UUID]):
+         return "UUID"
+ 
+ 
++class RegexParamType(ParamType[re.Pattern[str]]):
++    """The regex type compiles a value with :func:`re.compile` and returns
++    the resulting :class:`re.Pattern`.
++
++    An already-compiled pattern passes through unchanged; any other
++    non-string value fails.
++
++    :param flags: flags passed to :func:`re.compile`, such as
++        :data:`re.IGNORECASE`.
++
++    .. versionadded:: 8.6
++    """
++
++    name = "regex"
++
++    def __init__(self, flags: re.RegexFlag | int = 0) -> None:
++        self.flags = flags
++
++    def convert(
++        self, value: t.Any, param: Parameter | None, ctx: Context | None
++    ) -> re.Pattern[str]:
++        if isinstance(value, re.Pattern):
++            return value
++
++        if not isinstance(value, str):
++            self.fail(
++                _("{value!r} is not a valid regex.").format(value=value),
++                param,
++                ctx,
++            )
++
++        try:
++            return re.compile(value, self.flags)
++        except re.error as e:
++            self.fail(
++                _("{value!r} is not a valid regex: {error}").format(
++                    value=value, error=e
++                ),
++                param,
++                ctx,
++            )
++
++    def __repr__(self) -> str:
++        return "REGEX"
++
++
++#: An alias for :class:`RegexParamType`, so the type is available as
++#: ``click.types.Regex``.
++Regex = RegexParamType
++
++
+ class FileInfoDict(ParamTypeInfoDict):
+     mode: str
+     encoding: str | None
+@@ -1429,6 +1481,9 @@ BOOL: t.Final[BoolParamType] = BoolParamType()
+ #: A UUID parameter.
+ UUID: t.Final[UUIDParameterType] = UUIDParameterType()
+ 
++#: A regex parameter, compiled with :func:`re.compile`.
++REGEX: t.Final[RegexParamType] = RegexParamType()
++
+ 
+ class OptionHelpExtra(t.TypedDict, total=False):
+     envvars: tuple[str, ...]
